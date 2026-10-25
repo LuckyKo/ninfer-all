@@ -862,6 +862,9 @@ struct EngineOptions {
     // token of a text, and in short prompts the model also routes other tokens to them, which
     // breaks its answer. On, only the first token may select them. Another checkpoint is refused.
     bool first_token_expert_guard = false;
+    // Sub-divides a prefill chunk into fixed micro-chunks for the prefill kernel. 0 is off;
+    // otherwise a multiple of 128 and no more than half the effective chunk (validated on the card).
+    std::uint32_t prefill_microchunk_tokens = 0;
     // Decode rounds that run before a prefill chunk while other requests generate, proportionally
     // fewer (at least one) before a shorter prefill unit and more before a longer one. A decode
     // round takes tens of milliseconds and a chunk hundreds, so strict alternation (1) leaves

@@ -985,6 +985,7 @@ public:
     // (SequencePlanImpl::prompt_piece): the most columns of a pass that several prompts or branches
     // share, and the spacing of the frontiers that flexible taps settle on.
     const std::uint32_t shared_pass_columns;
+    const std::uint32_t prefill_microchunk_tokens;
     const bool fast_prefill_kernel;
     const std::uint32_t draft_window;
     const std::uint32_t lookup_ngram;
