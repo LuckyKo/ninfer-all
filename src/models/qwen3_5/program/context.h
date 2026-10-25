@@ -52,6 +52,11 @@ struct ExecutionCore {
     ExpertReadAhead* read_ahead = nullptr;
     // Null unless a narrow decode or verification pass reads its weights ahead (WeightReadAhead).
     WeightReadAhead* weight_ahead = nullptr;
+    // Prefill micro-chunk width for stage overlap, threaded with the prefill chunk: the other eager
+    // prefill callers reached this way (causal scoring, forced-token append) micro-chunk too, which
+    // is intentional and byte-identical — it travels with the prefill paths only, never the decode
+    // graphs, and it is not shared parameter state.
+    std::uint32_t prefill_microchunk_tokens = 0;
 };
 
 // The round's logprob gather outputs for a [width, batch] round: I32 and FP32 [kLogprobTopK,

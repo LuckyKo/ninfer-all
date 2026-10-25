@@ -116,6 +116,7 @@ PrefillChunkResult prefill_text_chunk(PrefillContext& state, std::span<const Tok
     if (state.take_layer_ready) { card.set_layer_ready(state.take_layer_ready()); }
     if (state.proceed) { card.set_prompt_proceed(state.proceed); }
     if (state.first_token) { card.set_first_token_hook(state.first_token); }
+    card.set_prefill_microchunk_tokens(state.execution.prefill_microchunk_tokens);
     const std::span<const int> prompt(ids.data(), ids.size());
     if (state.dflash != nullptr && state.drafter) {
         DFlashFeatureSink sink = make_dflash_prefill_sink(state);
@@ -1382,7 +1383,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             {device, parameters, work, state_images->linear(0),
              replay_records ? &*replay_records : nullptr, io, prefill_hidden, prefill_chunk,
              proposal_head, stage_runtime.get(), rope_yarn, fast_prefill_kernel,
-             mtp_attention_window, experts.get(), steering.get()},
+             mtp_attention_window, experts.get(), steering.get(), prefill_microchunk_tokens},
             text_kv_view(sequence),
             mtp_kv_view(sequence),
             decoder->text_kv,
