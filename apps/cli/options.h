@@ -31,6 +31,7 @@ struct Options {
     KvCapacityPolicy kv_capacity = KvCapacityPolicy::explicit_capacity(2048);
     KvHostTier kv_host_tier;     // --kv-host-mib
     std::uint32_t prefill_chunk  = 0; // 0: the Engine's automatic chunk
+    std::uint32_t prefill_microchunk_tokens = 0; // 0: off; else a multiple of 128 within half the chunk
     int device                   = 0;
     // Several ids split the model's layers into one pipeline stage per device, the first also
     // holding the embedding, head and round state. Empty means use `device`.

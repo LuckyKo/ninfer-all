@@ -501,6 +501,8 @@ Options parse_arguments(const std::vector<std::string>& arguments,
             }
         } else if (arg == "--prefill-chunk") {
             options.prefill_chunk = parse_u32(value(arg), "prefill-chunk");
+        } else if (arg == "--prefill-microchunk-tokens") {
+            options.prefill_microchunk_tokens = parse_u32(value(arg), "prefill-microchunk-tokens");
         } else if (arg == "--device") {
             options.device  = parse_device(value(arg));
             device_explicit = true;
@@ -825,6 +827,13 @@ Options parse_arguments(const std::vector<std::string>& arguments,
     }
     if (options.prefill_chunk % 128 != 0) {
         throw std::invalid_argument("--prefill-chunk must be a multiple of 128");
+    }
+    if (options.prefill_microchunk_tokens != 0 && options.prefill_microchunk_tokens % 128 != 0) {
+        // Only the multiple-of-128 rule is checkable here. The ratio against the prefill chunk is
+        // checked after the chunk is resolved (planning) and again by the card that runs it: an unset
+        // --prefill-chunk resolves to 1024 or 4096 depending on expert residency, so guessing it here
+        // would reject values the engine accepts.
+        throw std::invalid_argument("--prefill-microchunk-tokens must be a multiple of 128");
     }
     if (options.kv_capacity.mode == KvCapacityMode::Explicit &&
         options.kv_capacity.explicit_tokens < options.max_context) {

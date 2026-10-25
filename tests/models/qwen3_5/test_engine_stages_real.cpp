@@ -59,6 +59,11 @@ struct Configuration {
     // Vision on: an image prompt runs too, its tower on the first device and its multimodal RoPE
     // positions crossing every stage boundary.
     bool vision = false;
+    // Prefill chunk width, and optional micro-chunking of each chunk into passes of that many
+    // columns so the two pipeline stages overlap (0 = off). The defaults keep every existing run
+    // at a 512-column chunk with no micro-chunking.
+    std::uint32_t prefill_chunk             = 512;
+    std::uint32_t prefill_microchunk_tokens = 0;
 };
 
 const char* backend_name(ninfer::SpeculativeBackend backend) {
@@ -110,7 +115,8 @@ ninfer::EngineOptions engine_options(const char* artifact, const Configuration& 
     options.artifact_path = artifact;
     options.max_context   = 2048;
     options.kv_capacity   = ninfer::KvCapacityPolicy::explicit_capacity(2048);
-    options.prefill_chunk = 512;
+    options.prefill_chunk             = configuration.prefill_chunk;
+    options.prefill_microchunk_tokens = configuration.prefill_microchunk_tokens;
     options.kv_cache      = ninfer::KvCacheStorage::Int8Group64;
     options.cuda_graph_mode =
         configuration.cuda_graph ? ninfer::CudaGraphMode::On : ninfer::CudaGraphMode::Off;
@@ -129,11 +135,12 @@ ninfer::EngineOptions engine_options(const char* artifact, const Configuration& 
     return options;
 }
 
-ninfer::RequestOptions greedy(std::uint32_t outputs, bool reuse = false) {
+ninfer::RequestOptions greedy(std::uint32_t outputs, bool reuse = false, bool with_logprobs = false) {
     ninfer::RequestOptions options;
     options.execution.requested_output_tokens = outputs;
     options.execution.sampling.temperature    = 0.0F;
     options.execution.allow_prefix_reuse      = reuse;
+    options.execution.logprobs                = with_logprobs;
     options.stop.include_model_defaults       = false;
     return options;
 }
@@ -198,9 +205,80 @@ struct Outputs {
     // The image prompt's tokens, with Vision on; empty otherwise.
     std::vector<ninfer::TokenId> vision_run;
     std::uint32_t vision_prompt_tokens = 0;
+    // The long run's per-token log probabilities and the ids they belong to, on the rows that asked
+    // for them. Sampling is unaffected by asking; these are the same distribution read as numbers
+    // instead of as argmax. Records exist per content token, so the ids are what aligns two runs.
+    std::vector<float> long_logprobs;
+    std::vector<ninfer::TokenId> long_record_ids;
+    // The head's top-k distribution at the first generated token, i.e. over the last prompt pass. A
+    // one-token run never decodes, so this is the prefill's output read directly.
+    std::vector<float> head_values;
+    std::vector<ninfer::TokenId> head_ids;
 };
 
-Outputs generate(const char* artifact, const Configuration& configuration) {
+// Where a run first diverges from the reference it was compared against. Every mismatch report in
+// this test prints the same line, only with a different label.
+void report_first_diff(const std::vector<ninfer::TokenId>& want, const std::vector<ninfer::TokenId>& got,
+                       const char* label = "") {
+    std::size_t first = 0;
+    while (first < want.size() && first < got.size() && want[first] == got[first]) { ++first; }
+    std::cerr << "  " << label << "first difference at token " << first << '\n';
+}
+
+// Where two runs first disagree in the numbers the sampler chose from, rather than in the tokens it
+// chose from them. Only records that name the same token are compared; past the point where the two
+// runs generate different text there is nothing left to compare.
+void report_logprob_drift(const Outputs& want, const Outputs& got, const char* label) {
+    const std::size_t count = want.long_logprobs.size() < got.long_logprobs.size()
+                                  ? want.long_logprobs.size()
+                                  : got.long_logprobs.size();
+    if (count == 0) {
+        std::cout << "  " << label << " logprobs unavailable\n";
+        return;
+    }
+    std::size_t aligned = 0;
+    std::size_t first   = count;
+    while (aligned < count && want.long_record_ids[aligned] == got.long_record_ids[aligned]) {
+        if (first == count && want.long_logprobs[aligned] != got.long_logprobs[aligned]) {
+            first = aligned;
+        }
+        ++aligned;
+    }
+    std::cout << "  " << label << " " << aligned << " records name the same token; ";
+    if (first == count) {
+        std::cout << "their log probabilities are bit-identical\n";
+        return;
+    }
+    std::cout << "first numeric drift at record " << first << " (" << want.long_logprobs[first]
+              << " vs " << got.long_logprobs[first] << ")\n";
+}
+
+// The head's top-k distribution at the first generated token, compared bit for bit. That token is
+// sampled from the last prompt pass, so two runs that processed the prompt to the same state print
+// the same numbers here, and a difference localizes the drift to the prompt pass, not to decoding.
+void report_head(const Outputs& want, const Outputs& got, const char* label) {
+    if (want.head_values.empty() || got.head_values.empty()) {
+        std::cout << "  " << label << " head distribution unavailable\n";
+        return;
+    }
+    const std::size_t count =
+        want.head_values.size() < got.head_values.size() ? want.head_values.size() : got.head_values.size();
+    std::size_t first = 0;
+    while (first < count && want.head_ids[first] == got.head_ids[first] &&
+           want.head_values[first] == got.head_values[first]) {
+        ++first;
+    }
+    if (first == count) {
+        std::cout << "  " << label << " head distribution bit-identical over " << count
+                  << " ranks\n";
+        return;
+    }
+    std::cout << "  " << label << " head distribution DIFFERS at rank " << first << " (id "
+              << want.head_ids[first] << " " << want.head_values[first] << " vs id "
+              << got.head_ids[first] << " " << got.head_values[first] << ")\n";
+}
+
+Outputs generate(const char* artifact, const Configuration& configuration, bool logprobs = false) {
 #ifdef _WIN32
     _putenv_s("NINFER_FORCE_STAGED_LINKS", configuration.force_staged ? "1" : "0");
 #else
@@ -210,7 +288,13 @@ Outputs generate(const char* artifact, const Configuration& configuration) {
     ninfer::Engine engine(engine_options(artifact, configuration));
     Outputs out;
     out.short_run = engine.generate(engine.prepare_tokens(short_prompt()), greedy(24)).generated_token_ids;
-    out.long_run  = engine.generate(engine.prepare_tokens(long_prompt()), greedy(24, true)).generated_token_ids;
+    const ninfer::GenerationResult long_result =
+        engine.generate(engine.prepare_tokens(long_prompt()), greedy(24, true, logprobs));
+    out.long_run = long_result.generated_token_ids;
+    for (const ninfer::TokenLogprob& record : long_result.content_logprobs) {
+        out.long_logprobs.push_back(record.logprob);
+        out.long_record_ids.push_back(record.id);
+    }
 
     std::vector<ninfer::TokenId> continuation = long_prompt();
     continuation.insert(continuation.end(), out.long_run.begin(), out.long_run.end());
@@ -238,6 +322,17 @@ Outputs generate(const char* artifact, const Configuration& configuration) {
         input.options.graft = "g";
         out.graft_run =
             engine.generate(engine.prepare(std::move(input)), greedy(24)).generated_token_ids;
+    }
+    // Last, so this extra prompt pass cannot perturb anything above it. One token, no prefix reuse,
+    // no decode step: whatever the head prints here is the prompt pass's own output.
+    if (logprobs) {
+        const ninfer::GenerationResult head =
+            engine.generate(engine.prepare_tokens(long_prompt()), greedy(1, false, true));
+        for (const ninfer::TokenLogprob& record : head.content_logprobs) {
+            out.head_values.assign(record.top_values.begin(), record.top_values.end());
+            out.head_ids.assign(record.top_ids.begin(), record.top_ids.end());
+            break;
+        }
     }
     return out;
 }
@@ -384,30 +479,108 @@ int run() {
         std::cout << '\n';
         if (!vision_ok) {
             ++failures;
-            std::size_t first = 0;
-            while (first < expected.vision_run.size() && first < outputs.vision_run.size() &&
-                   expected.vision_run[first] == outputs.vision_run[first]) {
-                ++first;
-            }
-            std::cerr << "  image: first difference at token " << first << '\n';
+            report_first_diff(expected.vision_run, outputs.vision_run, "image: ");
             continue;
         }
         if (!graft_ok && short_ok && long_ok && cache_ok) {
             ++failures;
-            std::size_t first = 0;
-            while (first < expected.graft_run.size() && first < outputs.graft_run.size() &&
-                   expected.graft_run[first] == outputs.graft_run[first]) {
-                ++first;
-            }
-            std::cerr << "  graft: first difference at token " << first << '\n';
+            report_first_diff(expected.graft_run, outputs.graft_run, "graft: ");
         } else if (!short_ok || !long_ok || !cache_ok) {
             ++failures;
             const auto& want = short_ok ? expected.long_run : expected.short_run;
             const auto& got  = short_ok ? outputs.long_run : outputs.short_run;
-            std::size_t first = 0;
-            while (first < want.size() && first < got.size() && want[first] == got[first]) { ++first; }
-            std::cerr << "  first difference at token " << first << '\n';
+            report_first_diff(want, got);
         }
+    }
+    // Micro-chunking a prefill chunk into passes of prefill_microchunk_tokens columns overlaps the
+    // two pipeline stages. It must not change a single byte, so the same two-stage split at a 1024
+    // column chunk is run twice, with micro-chunking off and on (512 is the smallest value that
+    // keeps the linear kernels' column schedule; smaller values change it deliberately and are not
+    // byte-identical), and the two greedy runs are compared byte for byte. The speculative backends
+    // are included because they are the paths the deferral touches: the MTP residual is delivered
+    // once per chunk instead of per pass, and the drafter's taps accumulate across passes.
+    for (const SpeculativeBackend backend :
+         {SpeculativeBackend::None, SpeculativeBackend::Mtp, SpeculativeBackend::DFlash2}) {
+        const Configuration off{.label        = "micro-chunk off, " + std::string(backend_name(backend)),
+                                .devices      = {0, 0},
+                                .stage_layers = uneven,
+                                .speculative  = backend,
+                                .prefill_chunk = 1024};
+        const Configuration on{.label        = "micro-chunk 512, " + std::string(backend_name(backend)),
+                               .devices      = {0, 0},
+                               .stage_layers = uneven,
+                               .speculative  = backend,
+                               .prefill_chunk = 1024,
+                               .prefill_microchunk_tokens = 512};
+        const bool plain = backend == SpeculativeBackend::None;
+        Outputs baseline;
+        Outputs micro;
+        try {
+            baseline = generate(artifact, off, true);
+            micro    = generate(artifact, on, true);
+        } catch (const std::exception& error) {
+            // A row that throws is a failure, not a skip: the exception is the defect the row exists
+            // to catch, and a green exit that never ran it is worse than a red one that did.
+            ++failures;
+            std::cout << on.label << " row FAILED: " << error.what() << '\n';
+            continue;
+        }
+        const bool short_ok = micro.short_run == baseline.short_run;
+        const bool long_ok  = micro.long_run == baseline.long_run;
+        std::cout << on.label << ": short " << (short_ok ? "identical" : "DIFFERS")
+                  << ", long " << (long_ok ? "identical" : "DIFFERS") << '\n';
+        if (!short_ok || !long_ok) {
+            ++failures;
+            const auto& want = short_ok ? baseline.long_run : baseline.short_run;
+            const auto& got  = short_ok ? micro.long_run : micro.short_run;
+            report_first_diff(want, got, "micro-chunk: ");
+        }
+        // A row whose tokens match but whose head numbers do not has not preserved the prompt pass;
+        // it has only been lucky about which argmaxes the drift was large enough to flip.
+        report_logprob_drift(baseline, micro, "micro-chunk 512 vs micro-chunk off:");
+        report_head(baseline, micro, "micro-chunk 512 vs micro-chunk off:");
+        if (!plain) { continue; }
+        // Separates a defect in the pass machinery from the width the passes run at. A 1301 token
+        // prompt at chunk 1024 with 512-column micro-chunks runs the pass widths 512, 512, 277; at
+        // chunk 512 with micro-chunking off it runs exactly those widths as three native chunks. If
+        // the two agree, the passes compute what the engine already computes at that width, and the
+        // difference against the 1024-column baseline is the width the kernels were asked for.
+        const Configuration narrow{.label         = "chunk 512, plain",
+                                   .devices       = {0, 0},
+                                   .stage_layers  = uneven,
+                                   .prefill_chunk = 512};
+        // The same units and the same plan as the row above, only split: the pass width is the one
+        // variable left, so a difference here is the width and nothing else.
+        const Configuration halved{.label         = "chunk 512 + micro 256, plain",
+                                   .devices       = {0, 0},
+                                   .stage_layers  = uneven,
+                                   .prefill_chunk = 512,
+                                   .prefill_microchunk_tokens = 256};
+        Outputs native;
+        Outputs split;
+        try {
+            native = generate(artifact, narrow, true);
+            split  = generate(artifact, halved, true);
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cout << "chunk 512 rows FAILED: " << error.what() << '\n';
+            continue;
+        }
+        std::cout << "micro-chunk 512 vs chunk 512 (identical pass widths): "
+                  << (micro.long_run == native.long_run ? "identical" : "DIFFERS") << '\n';
+        std::cout << "chunk 512 vs chunk 1024, both unsplit: "
+                  << (native.long_run == baseline.long_run ? "identical" : "DIFFERS") << '\n';
+        std::cout << "chunk 512 vs chunk 512 split at 256 (same units, narrower passes): "
+                  << (split.long_run == native.long_run ? "identical" : "DIFFERS") << '\n';
+        report_first_diff(baseline.long_run, native.long_run, "chunk 512 vs chunk 1024: ");
+        report_first_diff(micro.long_run, native.long_run, "micro-chunk 512 vs chunk 512: ");
+        report_first_diff(native.long_run, split.long_run, "chunk 512 vs chunk 512 split 256: ");
+        report_logprob_drift(baseline, native, "chunk 512 vs chunk 1024:");
+        report_logprob_drift(micro, native, "micro-chunk 512 vs chunk 512:");
+        report_logprob_drift(native, split, "chunk 512 vs chunk 512 split 256:");
+        report_head(baseline, micro, "head, chunk 1024 unsplit vs split 512:");
+        report_head(baseline, native, "head, chunk 1024 vs chunk 512, both unsplit:");
+        report_head(native, split, "head, chunk 512 unsplit vs split 256:");
     }
     return failures == 0 ? 0 : 1;
 }

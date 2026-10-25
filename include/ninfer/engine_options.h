@@ -661,6 +661,9 @@ struct EngineOptions {
     // activations; their sums differ in rounding. Gemma 4 and Flint run every call wider than
     // eight tokens on the matrix kernel.
     bool iq1m_expert_matrix = true;
+    // Sub-divides a prefill chunk into fixed micro-chunks for the prefill kernel. 0 is off;
+    // otherwise a multiple of 128 and no more than half the effective chunk (validated on the card).
+    std::uint32_t prefill_microchunk_tokens = 0;
     // Decode rounds that run before a prefill chunk while other requests generate, proportionally
     // fewer (at least one) before a shorter prefill unit and more before a longer one. A decode
     // round takes tens of milliseconds and a chunk hundreds, so strict alternation (1) leaves

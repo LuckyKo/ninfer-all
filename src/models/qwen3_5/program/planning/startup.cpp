@@ -1567,6 +1567,12 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
     if (options.prefill_chunk == 0 || options.prefill_chunk % kPrefillChunkAlignment != 0) {
         throw std::invalid_argument("prefill_chunk must be a nonzero multiple of 128");
     }
+    if (options.prefill_microchunk_tokens != 0 &&
+        (options.prefill_microchunk_tokens % kPrefillChunkAlignment != 0 ||
+         options.prefill_microchunk_tokens * 2 > options.prefill_chunk)) {
+        throw std::invalid_argument(
+            "prefill_microchunk_tokens must be a multiple of 128 and no more than half prefill_chunk");
+    }
     if (options.max_concurrency == 0 || options.max_concurrency > kMaximumConcurrency) {
         throw std::invalid_argument("max_concurrency must be in [1," +
                                     std::to_string(kMaximumConcurrency) + "]");
@@ -1748,6 +1754,7 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         "resolved Paged KV capacity exceeds int32"));
     impl->max_concurrency     = inputs.max_concurrency;
     impl->prefill_chunk       = inputs.prefill_chunk;
+    impl->prefill_microchunk_tokens = inputs.prefill_microchunk_tokens;
     impl->fast_prefill_kernel = inputs.fast_prefill_kernel;
     impl->invariant_attention = inputs.invariant_attention;
     impl->draft_window        = inputs.draft_window;
@@ -2123,6 +2130,7 @@ make_sequence_planner_impl(const execution::Parameters& parameters, DeviceContex
         .capacity                   = options.max_context,
         .max_concurrency            = options.max_concurrency,
         .prefill_chunk              = effective_prefill_chunk(parameters, options),
+        .prefill_microchunk_tokens  = options.prefill_microchunk_tokens,
         .fast_prefill_kernel        = options.fast_prefill_kernel,
         .invariant_attention        = options.invariant_attention,
         .draft_window               = options.speculative.draft_tokens,

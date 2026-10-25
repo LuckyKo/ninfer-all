@@ -925,6 +925,11 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
                 parse_nonnegative_int(require_value("--prefill-chunk"), "prefill-chunk"));
             continue;
         }
+        if (arg == "--prefill-microchunk-tokens") {
+            options.prefill_microchunk_tokens = static_cast<std::uint32_t>(parse_nonnegative_int(
+                require_value("--prefill-microchunk-tokens"), "prefill-microchunk-tokens"));
+            continue;
+        }
         if (arg == "--decode-rounds-per-prefill") {
             options.decode_rounds_per_prefill = static_cast<std::uint32_t>(parse_nonnegative_int(
                 require_value("--decode-rounds-per-prefill"), "decode-rounds-per-prefill"));
@@ -2169,6 +2174,13 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
     }
     if (options.prefill_chunk % 128 != 0) {
         throw std::invalid_argument("--prefill-chunk must be a multiple of 128");
+    }
+    if (options.prefill_microchunk_tokens != 0 && options.prefill_microchunk_tokens % 128 != 0) {
+        // Only the multiple-of-128 rule is checkable here. The ratio against the prefill chunk is
+        // checked after the chunk is resolved (planning) and again by the card that runs it: an unset
+        // --prefill-chunk resolves to 1024 or 4096 depending on expert residency, so guessing it here
+        // would reject values the engine accepts.
+        throw std::invalid_argument("--prefill-microchunk-tokens must be a multiple of 128");
     }
     if (options.unconstrained_response_format && options.structured_output) {
         throw product::OptionConflict(

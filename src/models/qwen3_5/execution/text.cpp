@@ -180,18 +180,53 @@ void fork_here(GraphBranch& branch, cudaStream_t stream, Work&& work) {
 
 } // namespace
 
-void DFlashFeatureSink::begin(const Tensor& value) {
+// The widths one prefill chunk is run in when the pipeline stages are overlapped: uniform
+// micro-chunks, with the remainder widening the last one rather than levelling it down — a width
+// below the requested one would silently cross a kernel schedule's threshold. A chunk shorter than
+// two micro-chunks, or not a multiple of 128, stays the single pass it is today. Every width is a
+// multiple of 128 when the chunk is, and lies in [micro, 2 * micro).
+std::vector<std::pair<int, int>> micro_chunk_plan(int len, int micro) {
+    if (micro == 0 || len < 2 * micro || len % kPrefillChunkAlignment != 0) { return {{0, len}}; }
+    const int full = len / micro;
+    const int rest = len - full * micro;
+    std::vector<std::pair<int, int>> plan;
+    plan.reserve(static_cast<std::size_t>(full));
+    for (int i = 0; i < full; ++i) {
+        plan.push_back({i * micro, i + 1 == full ? micro + rest : micro});
+    }
+    return plan;
+}
+
+// The card is the only place that knows the chunk it will actually run, so the ratio bound lives here
+// and in planning (which validates the same resolved value before startup completes) rather than at
+// argument parsing. Too large for this card fails here instead of silently running unsplit.
+void TextContext::set_prefill_microchunk_tokens(std::uint32_t tokens) {
+    if (tokens != 0 && (tokens % kPrefillChunkAlignment != 0U || tokens * 2U > prefill_chunk_)) {
+        throw std::invalid_argument("prefill micro-chunk tokens must be a multiple of 128 and no "
+                                    "more than half the effective prefill chunk");
+    }
+    micro_chunk_ = tokens;
+}
+
+void DFlashFeatureSink::begin(const Tensor& value, std::int32_t offset) {
     const bool prefill = features != nullptr && positions != nullptr && batch_features == nullptr;
     const bool batch   = batch_features != nullptr && batch_lanes != nullptr &&
-                       batch_valid_columns != nullptr && batch_width > 0 && batch_size > 0;
+                         batch_valid_columns != nullptr && batch_width > 0 && batch_size > 0;
     if ((!prefill && !batch) || layers.empty()) {
         throw std::logic_error("DFlash feature sink is incomplete");
     }
+    if (offset < 0 || (batch && offset != 0)) {
+        throw std::logic_error("a batched DFlash feature sink has no column offset");
+    }
     captured_mask = 0;
+    column_offset = offset;
     active_tokens = batch ? batch_width * batch_size : value.ne[1];
     if (value.ne[1] != active_tokens) {
         throw std::logic_error("DFlash batch feature source has an invalid width");
     }
+    // The unit's accumulator starts at its first pass. A micro-chunked prefill calls begin again
+    // for each pass, so it must survive them; consume_prefill_chunk validates against the total.
+    if (offset == 0) { unit_tokens = 0; }
 }
 
 void DFlashFeatureSink::capture_layer(int layer, const Tensor& value, cudaStream_t stream) {
@@ -216,14 +251,16 @@ void DFlashFeatureSink::capture_layer(int layer, const Tensor& value, cudaStream
         captured_mask |= 1U << index;
         return;
     }
-    if (active_tokens > features->ne[1]) {
+    if (column_offset + active_tokens > features->ne[1]) {
         throw std::logic_error("DFlash prefill feature capture exceeds its buffer");
     }
     const std::size_t element_bytes = dtype_size(DType::BF16);
     const std::size_t width_bytes   = static_cast<std::size_t>(value.ne[0]) * element_bytes;
     const std::size_t source_pitch  = static_cast<std::size_t>(value.nb[1]);
     const std::size_t target_pitch  = static_cast<std::size_t>(features->nb[1]);
-    auto* target                    = static_cast<std::byte*>(features->data) + index * width_bytes;
+    auto* target                    = static_cast<std::byte*>(features->data) +
+                                    index * width_bytes +
+                                    static_cast<std::size_t>(column_offset) * target_pitch;
     CUDA_CHECK(cudaMemcpy2DAsync(target, target_pitch, value.data, source_pitch, width_bytes,
                                  static_cast<std::size_t>(active_tokens), cudaMemcpyDeviceToDevice,
                                  stream));
@@ -243,16 +280,20 @@ void DFlashFeatureSink::capture_positions(const Tensor& source, cudaStream_t str
         return;
     }
     if (active_tokens <= 0 || source.dtype != DType::I32 || source.ne[0] != active_tokens ||
-        positions == nullptr || active_tokens > positions->ne[0]) {
+        positions == nullptr || column_offset + active_tokens > positions->ne[0]) {
         throw std::logic_error("DFlash feature positions are invalid");
     }
-    CUDA_CHECK(cudaMemcpyAsync(positions->data, source.data,
+    unit_tokens += active_tokens;
+    CUDA_CHECK(cudaMemcpyAsync(static_cast<std::int32_t*>(positions->data) + column_offset,
+                               source.data,
                                static_cast<std::size_t>(active_tokens) * sizeof(std::int32_t),
                                cudaMemcpyDeviceToDevice, stream));
 }
 
 void DFlashFeatureSink::consume_prefill_chunk(std::int32_t tokens, bool rewrite_checkpoint) {
-    if (!consume_prefill || tokens != active_tokens) {
+    // `tokens` is the whole unit's count; a micro-chunked prefill has filled the slab with one
+    // pass per micro-chunk and `unit_tokens` is their total.
+    if (!consume_prefill || tokens != unit_tokens) {
         throw std::logic_error("DFlash prefill feature consumer is unavailable");
     }
     Tensor feature_window  = features->slice(1, 0, tokens);
@@ -2795,9 +2836,20 @@ struct StageFeatureTap {
 // and sends it to rank 0 while its later layers run; rank 0, idle until the residual comes back,
 // receives each output as it lands and gives it to the tap as if that layer had run there.
 template <class Tap>
-void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
+void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap, const StagePass& pass) {
     StageRuntime& runtime    = *stage_runtime_;
     const std::size_t stages = parameters_.text.rank_count;
+    // `x` is the whole unit's residual and the control tensors are built for `unit_columns` of its
+    // columns; this pass runs [offset, offset + columns) of them. An empty pass is the whole unit,
+    // which is what decode and every non-overlapped prefill call use.
+    const std::int32_t unit_columns = pass.unit_columns != 0 ? pass.unit_columns : x.ne[1];
+    const std::int32_t first_column = pass.column_offset;
+    const std::int32_t columns      = pass.columns != 0 ? pass.columns : unit_columns;
+    if (columns <= 0 || first_column < 0 || first_column + columns > x.ne[1] ||
+        columns > unit_columns) {
+        throw std::logic_error("pipeline stage pass does not fit the unit it was given");
+    }
+    const bool partial = columns != unit_columns;
     if (runtime.forward.size() + 1 != stages || runtime.control.size() + 1 != stages ||
         !runtime.back.has_value() || ctx_.active_rank() != 0) {
         throw std::logic_error("stage runtime does not match the model's stages");
@@ -2807,6 +2859,8 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
             throw std::logic_error("layer feature taps across pipeline stages have no links");
         }
     }
+    // One ring slot per pass. The back link is only used by the delivering pass, so within a unit
+    // it is touched once and its previous use is the last chunk's, already drained.
     const std::uint32_t slot = runtime.next_slot;
     runtime.next_slot        = (slot + 1U) % static_cast<std::uint32_t>(runtime.forward.front().slots());
 
@@ -2822,6 +2876,12 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
         &io_.loop_lane_omega};
     std::array<const Tensor*, kControlTensors> current{};
     std::array<std::int64_t, kControlTensors> offset{};
+    // A control tensor whose first extent is the unit's column count is a per-column table: one row
+    // per column, rows laid out end to end. Only those rows are packed, and only this pass's.
+    // Anything else (a scalar, a per-sequence table) has nothing to do with columns and travels
+    // whole. `aux` is the number of rows per column: 1, or 3 for a multi-axis rope table.
+    std::array<std::int64_t, kControlTensors> aux{};
+    std::array<bool, kControlTensors> sliced{};
     std::int64_t total = 0;
     for (std::size_t i = 0; i < kControlTensors; ++i) {
         const Tensor* source = *slots[i] != nullptr ? *slots[i] : fallback[i];
@@ -2835,7 +2895,13 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
             throw std::logic_error("a pipeline stage control tensor is not contiguous 32-bit");
         }
         offset[i] = total;
-        total += source->numel();
+        if (partial && source->ne[0] == unit_columns) {
+            aux[i]     = source->numel() / source->ne[0];
+            sliced[i]  = true;
+            total += aux[i] * columns;
+        } else {
+            total += source->numel();
+        }
     }
     total                          = std::max<std::int64_t>((total + 3) & ~std::int64_t{3}, 4);
     const std::size_t control_bytes = static_cast<std::size_t>(total) * sizeof(std::int32_t);
@@ -2850,24 +2916,57 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
     for (std::size_t i = 0; i < kControlTensors; ++i) {
         if (offset[i] < 0) { continue; }
         sources[i] = *slots[i] != nullptr ? *slots[i] : fallback[i];
-        CUDA_CHECK(cudaMemcpyAsync(static_cast<std::int32_t*>(pack.data) + offset[i],
-                                   sources[i]->data, sources[i]->bytes(), cudaMemcpyDeviceToDevice,
-                                   entry_stream));
+        auto* destination = static_cast<std::int32_t*>(pack.data) + offset[i];
+        if (sliced[i]) {
+            const std::size_t row_bytes = static_cast<std::size_t>(columns) * sizeof(std::int32_t);
+            CUDA_CHECK(cudaMemcpy2DAsync(destination, row_bytes,
+                                         static_cast<const std::int32_t*>(sources[i]->data) +
+                                             first_column,
+                                         static_cast<std::size_t>(unit_columns) * sizeof(std::int32_t),
+                                         row_bytes, static_cast<std::size_t>(aux[i]),
+                                         cudaMemcpyDeviceToDevice, entry_stream));
+        } else {
+            CUDA_CHECK(cudaMemcpyAsync(destination, sources[i]->data, sources[i]->bytes(),
+                                      cudaMemcpyDeviceToDevice, entry_stream));
+        }
     }
     // Every stage's control block leaves rank 0 up front, so it is on its way while stage 0 computes.
     for (std::size_t stage = 1; stage < stages; ++stage) {
         runtime.control[stage - 1].send(pack.data, control_bytes, slot, entry_stream);
     }
 
-    run_stage_layers(0, x, ph, tap);
-    runtime.forward[0].send(x.data, x.bytes(), slot, entry_stream);
+    // A column slice of a contiguous residual is contiguous: it only advances the pointer.
+    Tensor pass_x = partial ? x.slice(1, first_column, columns) : x;
+    // Rank 0's layers read the unit's own control tables, which are built for `unit_columns`
+    // columns; a partial pass runs fewer, and a kernel that checks its positions against its token
+    // count rejects the wider table. The packed block already holds exactly this pass's rows, laid
+    // out contiguously at the pass width, so bind stage 0 to it the way every later stage is bound.
+    // A whole-unit pass leaves every entry pointing at its original, so this is a no-op there;
+    // controls that are not per-column tables keep their originals, having nothing to slice.
+    std::array<Tensor, kControlTensors> entry_local{};
+    std::array<const Tensor*, kControlTensors> entry_replacement = current;
+    for (std::size_t i = 0; i < kControlTensors; ++i) {
+        if (!sliced[i]) { continue; }
+        entry_local[i] = Tensor(static_cast<std::int32_t*>(pack.data) + offset[i],
+                                sources[i]->dtype, {columns, static_cast<std::int32_t>(aux[i])});
+        entry_replacement[i] = &entry_local[i];
+    }
+    ScopedControl entry_bound(current, entry_replacement, slots);
+    run_stage_layers(0, pass_x, ph, tap);
+    runtime.forward[0].send(pass_x.data, pass_x.bytes(), slot, entry_stream);
 
     for (std::size_t stage = 1; stage < stages; ++stage) {
         // Rebinds the context's device, stream and workspace to this stage, and back afterwards.
         ScopedDeviceRank rank_guard(ctx_, stage);
         ScopedArenaRank arena_guard(work_, stage);
         auto scope = work_.scope();
-        Tensor stage_x = work_.alloc(x.dtype, {x.ne[0], x.ne[1]});
+        // The last stage's landing buffer is the unit's, handed over by the caller so it survives
+        // this unit's passes and its residual crosses back once at the end; the other stages only
+        // need this pass's columns.
+        const bool last_stage = stage + 1 == stages;
+        Tensor stage_x = last_stage && pass.landing.data != nullptr
+                             ? pass.landing.slice(1, first_column, columns)
+                             : work_.alloc(x.dtype, {x.ne[0], columns});
         runtime.forward[stage - 1].recv(stage_x.data, stage_x.bytes(), slot, ctx_.stream);
 
         Tensor control = work_.alloc(DType::I32, {static_cast<std::int32_t>(total)});
@@ -2876,8 +2975,16 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
         std::array<const Tensor*, kControlTensors> replacement{};
         for (std::size_t i = 0; i < kControlTensors; ++i) {
             if (offset[i] < 0) { continue; }
-            local[i]      = *sources[i];
-            local[i].data = static_cast<std::int32_t*>(control.data) + offset[i];
+            if (sliced[i]) {
+                // The packed block holds this pass's rows contiguously, so the view is rebuilt at
+                // the pass width rather than pointing into the unit's table.
+                local[i] = Tensor(static_cast<std::int32_t*>(control.data) + offset[i],
+                                  sources[i]->dtype,
+                                  {columns, static_cast<std::int32_t>(aux[i])});
+            } else {
+                local[i]      = *sources[i];
+                local[i].data = static_cast<std::int32_t*>(control.data) + offset[i];
+            }
             replacement[i] = &local[i];
         }
         ScopedControl bound(current, replacement, slots);
@@ -2901,8 +3008,13 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
         }
         if (stage + 1 < stages) {
             runtime.forward[stage].send(stage_x.data, stage_x.bytes(), slot, ctx_.stream);
-        } else {
-            runtime.back->send(stage_x.data, stage_x.bytes(), slot, ctx_.stream);
+        } else if (pass.deliver_residual) {
+            // The residual crosses back once, after the unit's last pass: the landing buffer holds
+            // every pass's columns, so this one hop carries the whole unit. With the hop deferred,
+            // nothing carrying a cross-device result is queued on a compute stream mid-unit, which
+            // is what lets the next pass's stage 0 start while this stage is still running.
+            const Tensor& whole = pass.landing.data != nullptr ? pass.landing : stage_x;
+            runtime.back->send(whole.data, whole.bytes(), slot, ctx_.stream);
         }
         // The stage's stream takes the feature stream back, so the staging outlives its sends.
         if (features != nullptr) {
@@ -2913,20 +3025,38 @@ void TextContext::run_staged(Tensor& x, Phase ph, Tap& tap) {
 
     if constexpr (Tap::enabled) {
         // Each tapped output is received as it lands, so all but the last stage's last ones have
-        // crossed before the residual returns.
-        auto scope = work_.scope();
+        // crossed before the residual returns. Overlapped passes receive on rank 0's transfer
+        // stream: the compute stream is where the next pass's stage 0 runs, and a re-receive
+        // queued behind it would put the pipeline back in series. The drafter joins the transfer
+        // stream back at the end of the unit. One-pass runs keep the compute stream, as before.
+        auto scope         = work_.scope();
+        const bool deferred = partial;
+        const cudaStream_t sink_stream = deferred ? ctx_.transfer_stream_for_rank(0) : entry_stream;
         Tensor received;
         for (std::size_t stage = 1; stage < stages; ++stage) {
             if (!runtime.features[stage - 1].has_value()) { continue; }
             StageRuntime::FeatureLink& features = *runtime.features[stage - 1];
-            if (received.data == nullptr) { received = work_.alloc(x.dtype, {x.ne[0], x.ne[1]}); }
+            if (received.data == nullptr) {
+                // Given a buffer that outlives the unit when the copies run on another stream: the
+                // compute stream reuses this scope's scratch immediately, and it must not overwrite
+                // bytes the transfer stream is still reading.
+                received = pass.tap_scratch.data != nullptr
+                               ? pass.tap_scratch.slice(1, 0, columns)
+                               : work_.alloc(x.dtype, {x.ne[0], columns});
+            }
             for (std::size_t index = 0; index < features.layers.size(); ++index) {
-                features.links[index].recv(received.data, received.bytes(), slot, entry_stream);
-                tap.capture_layer(static_cast<int>(features.layers[index]), received, entry_stream);
+                features.links[index].recv(received.data, received.bytes(), slot, sink_stream);
+                tap.capture_layer(static_cast<int>(features.layers[index]), received, sink_stream);
             }
         }
+        if (deferred) {
+            if (tap_join_ == nullptr) { tap_join_ = std::make_unique<CudaCompletionEvent>(ctx_); }
+            tap_join_->record(sink_stream);
+        }
     }
-    runtime.back->recv(x.data, x.bytes(), slot, entry_stream);
+    if (pass.deliver_residual) {
+        runtime.back->recv(x.data, x.bytes(), slot, entry_stream);
+    }
 }
 
 // Runs every layer with each rank issuing its share of it. Rank 0 sends the residual and the
@@ -3476,8 +3606,9 @@ void TextContext::run_tensor_parallel(Tensor& x, Phase ph, Tap& tap) {
 }
 
 template <class Tap>
-void TextContext::run_layers(Tensor& x, Phase ph, Tap& tap) {
+void TextContext::run_layers(Tensor& x, Phase ph, Tap& tap, const StagePass& pass) {
     if (!parameters_.text.split_execution()) {
+        // One device, one pass: an overlapped prefill is only ever asked for on a split model.
         run_stage_layers(0, x, ph, tap);
         return;
     }
@@ -3488,7 +3619,7 @@ void TextContext::run_layers(Tensor& x, Phase ph, Tap& tap) {
         run_tensor_parallel(x, ph, tap);
         return;
     }
-    run_staged(x, ph, tap);
+    run_staged(x, ph, tap, pass);
 }
 
 void TextContext::run_layers(Tensor& x, Phase ph) {
@@ -3695,10 +3826,55 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 }
                 ops::scatter(embeddings, indices_device, x, s);
             }
-            if constexpr (Tap::enabled) { tap.begin(x); }
-            run_layers(x, Phase::Prefill, tap);
-            if constexpr (requires { tap.capture_positions(positions, s); }) {
-                tap.capture_positions(positions, s);
+            // Pipeline overlap: run this chunk in passes of micro_chunk_ columns, so the next
+            // pass's first stage starts while the previous pass's last stage is still working.
+            // Everything at the chunk boundary -- the norm, the head, the drafter, the sync -- is
+            // untouched. With the knob off, or on a chunk too short to split, this is one pass and
+            // behaves exactly as it did.
+            const bool overlapped = micro_chunk_ != 0 && multimodal == nullptr &&
+                                    parameters_.text.split_execution() && stage_runtime_ != nullptr;
+            const auto passes =
+                micro_chunk_plan(len, overlapped ? static_cast<int>(micro_chunk_) : 0);
+            Tensor landing;
+            Tensor tap_scratch;
+            if (passes.size() > 1) {
+                // Two buffers have to outlive a pass. The last stage's landing buffer holds every
+                // pass's columns so the deferred residual hop can carry the whole chunk; it lives on
+                // that stage's arena, at the same nesting depth the per-pass buffer had. Rank 0's
+                // tap re-receive scratch holds one pass, and must not be reusable scratch: the
+                // compute stream allocates from the same arena while the transfer stream is still
+                // reading it.
+                std::int32_t widest = 0;
+                for (const auto& range : passes) {
+                    if (range.second > widest) { widest = range.second; }
+                }
+                {
+                    ScopedArenaRank last_stage(work_, parameters_.text.rank_count - 1);
+                    landing = work_.alloc(x.dtype, {x.ne[0], len});
+                }
+                tap_scratch = work_.alloc(x.dtype, {x.ne[0], widest});
+            }
+            for (std::size_t pass_index = 0; pass_index < passes.size(); ++pass_index) {
+                const auto [first, width] = passes[pass_index];
+                auto pass_envelope         = chunk_envelope;
+                const auto pass_visible    = static_cast<std::uint32_t>(base_i + t0 + first + width);
+                pass_envelope.min_visible_keys = pass_visible;
+                pass_envelope.max_visible_keys = pass_visible;
+                ScopedEnvelope scoped_pass(active_causal_attention_envelope_, pass_envelope);
+                StagePass pass{.column_offset  = first,
+                               .columns        = width,
+                               .unit_columns   = len,
+                               .landing        = landing,
+                               .tap_scratch    = tap_scratch,
+                               .deliver_residual = pass_index + 1 == passes.size()};
+                if constexpr (Tap::enabled) { tap.begin(x.slice(1, first, width), first); }
+                run_layers(x, Phase::Prefill, tap, pass);
+                if constexpr (requires { tap.capture_positions(positions, s); }) {
+                    tap.capture_positions(positions.slice(0, first, width), s);
+                }
+                // WDDM holds queued launches until something submits them; with no host sync left
+                // in the chunk, each pass has to be pushed out for the other device to start on it.
+                if (pass_index + 1 < passes.size()) { ctx_.flush(); }
             }
 
             Tensor xf = prefill_hidden_.data != nullptr
@@ -3858,6 +4034,11 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             }
         }
 
+        if constexpr (Tap::enabled) {
+            // The re-receive ran on the transfer stream; join it before anything reads the slab,
+            // and before the arena under it is reset. Inert unless a pass actually recorded it.
+            if (tap_join_ != nullptr) { tap_join_->wait(s); }
+        }
         if constexpr (requires { tap.consume_prefill_chunk(len, false); }) {
             work_.reset();
             tap.consume_prefill_chunk(len, split_rel > 0 && t0 + len == split_rel);

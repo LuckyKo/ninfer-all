@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -79,8 +80,13 @@ struct DFlashFeatureSink {
     PrefillConsumer consume_prefill;
     std::uint32_t captured_mask = 0;
     std::int32_t active_tokens  = 0;
+    // Prefill only: the first column this call writes in `features`/`positions`, and the total the
+    // unit's calls have written so far. A prefill chunk split into micro-chunks fills one shared
+    // slab column range per pass; `consume_prefill_chunk` validates the unit's total.
+    std::int32_t column_offset = 0;
+    std::int32_t unit_tokens   = 0;
 
-    void begin(const Tensor& value);
+    void begin(const Tensor& value, std::int32_t offset = 0);
     void capture_layer(int layer, const Tensor& value, cudaStream_t stream);
     void capture_positions(const Tensor& source, cudaStream_t stream);
     void consume_prefill_chunk(std::int32_t tokens, bool rewrite_checkpoint);
@@ -205,6 +211,11 @@ public:
 
     // Route prefill prompt attention through the fast INT8-KV prompt kernel.
     void set_fast_prefill_kernel(bool enabled) noexcept { fast_prefill_kernel_ = enabled; }
+
+    // Split each prefill chunk into passes of this many columns so the pipeline stages overlap:
+    // stage 0 of micro-chunk k+1 runs while stage 1 of micro-chunk k runs. Zero (the default) runs
+    // a chunk in one pass, exactly as before. Only a split model is affected; see prefill_impl.
+    void set_prefill_microchunk_tokens(std::uint32_t tokens);
 
     void set_rewrite_checkpoint_hidden_output(Tensor* output) noexcept {
         rewrite_checkpoint_hidden_output_ = output;
@@ -383,16 +394,32 @@ private:
     [[nodiscard]] std::int32_t row_width(std::int32_t columns) const noexcept {
         return active_sequence_batch_ != 0 ? active_sequence_width_ : columns;
     }
+    // One pass over the layer stack covering part of a wider unit. `x` and the control tensors are
+    // the unit's (built for `unit_columns` columns); the pass runs columns
+    // [column_offset, column_offset + columns) of them. `landing` is the last stage's unit-wide
+    // residual buffer, kept alive across the unit's passes so its output crosses back once, after
+    // the last pass: with the back hop deferred, nothing carrying a cross-device dependency sits on
+    // a compute stream mid-unit, which is what lets the stages overlap. `deliver_residual` is false
+    // for every pass but the unit's last. An empty pass is the whole unit in one pass: today.
+    struct StagePass {
+        std::int32_t column_offset = 0;
+        std::int32_t columns       = 0; // 0 = the unit's whole width
+        std::int32_t unit_columns  = 0; // 0 = columns
+        Tensor landing;                 // last stage only; invalid = allocate per pass
+        Tensor tap_scratch;           // rank 0 only; invalid = allocate per pass
+        bool deliver_residual          = true;
+    };
+
     void run_layers(Tensor& x, Phase phase);
     template <class Tap>
-    void run_layers(Tensor& x, Phase phase, Tap& tap);
+    void run_layers(Tensor& x, Phase phase, Tap& tap, const StagePass& pass = {});
     // The layers one stage owns, on the device that stage's context is currently bound to.
     template <class Tap>
     void run_stage_layers(std::size_t stage, Tensor& x, Phase phase, Tap& tap);
     // The whole layer stack across pipeline stages, ending with the residual back on rank 0. A tap
     // sees all of its layers on rank 0; a later stage's tapped outputs cross after the residual.
     template <class Tap>
-    void run_staged(Tensor& x, Phase phase, Tap& tap);
+    void run_staged(Tensor& x, Phase phase, Tap& tap, const StagePass& pass = {});
     // The whole layer stack with every rank running its share of each layer; the residual ends on
     // rank 0 as on one device.
     template <class Tap>
@@ -517,6 +544,12 @@ private:
     qwen3_5::RoundState& io_;
     Tensor& prefill_hidden_;
     std::uint32_t prefill_chunk_;
+    // Columns per pipeline-overlapped pass; 0 runs a chunk in one pass. See
+    // set_prefill_microchunk_tokens.
+    std::uint32_t micro_chunk_ = 0;
+    // Joins the feature taps' re-receive (rank 0's transfer stream) back into the compute stream
+    // before the drafter reads the slab. Created on first use; only a split model uses it.
+    std::unique_ptr<CudaCompletionEvent> tap_join_;
     bool fast_prefill_kernel_ = false;
     std::uint32_t text_kv_base_;
     const Tensor* active_cache_positions_                                          = nullptr;

@@ -122,6 +122,7 @@ struct SequencePlanningInputs {
     std::uint32_t capacity                  = 0;
     std::uint32_t max_concurrency           = 1;
     std::uint32_t prefill_chunk             = 0;
+    std::uint32_t prefill_microchunk_tokens = 0;
     bool fast_prefill_kernel                = false;
     bool invariant_attention                = false;
     std::uint32_t draft_window              = 0;
@@ -170,6 +171,7 @@ struct SequencePlanImpl {
     std::uint32_t main_page_groups          = 0;
     std::uint32_t max_concurrency           = 1;
     std::uint32_t prefill_chunk             = 0;
+    std::uint32_t prefill_microchunk_tokens = 0;
     bool fast_prefill_kernel                = false;
     // --invariant-attention: the text cache's calls take fixed key segments.
     bool invariant_attention                = false;
