@@ -46,8 +46,9 @@ namespace {
 constexpr char kSessionSnapshotMagic[8]         = {'N', 'I', 'N', 'F', 'S', 'E', 'S', '1'};
 // Version 3 binds the RoPE scaling profile and the text KV planes' sizes in the configuration
 // block; version 4 stores the word-wise prefix shortlist digests; version 5 the LoRA adapter key
-// the session ran under; version 6 leaves the checksum to the slot file (core/snapshot_file.h).
-constexpr std::uint32_t kSessionSnapshotVersion = 6;
+// the session ran under; version 6 leaves the checksum to the slot file (core/snapshot_file.h);
+// version 7 adds the DFlash context frontier to the session block.
+constexpr std::uint32_t kSessionSnapshotVersion = 7;
 constexpr std::size_t kMaximumModelBindingBytes = 4096;
 constexpr std::uint32_t kMaximumSnapshotAnchors = 64;
 // The device copies of a save move through page-locked pieces of this size, or of one KV page
@@ -257,6 +258,7 @@ struct SnapshotSession {
     std::uint32_t execution_frontier         = 0;
     std::uint32_t text_kv_valid              = 0;
     std::uint32_t mtp_kv_valid               = 0;
+    std::uint32_t dflash_context_frontier    = 0;
     std::int32_t rope_delta                  = 0;
     std::uint8_t tail_hidden_valid           = 0;
     std::uint32_t text_committed_frontier    = 0;
@@ -290,6 +292,7 @@ void write_session(SnapshotWriter& writer, const SnapshotSession& session) {
     writer.pod(session.execution_frontier);
     writer.pod(session.text_kv_valid);
     writer.pod(session.mtp_kv_valid);
+    writer.pod(session.dflash_context_frontier);
     writer.pod(session.rope_delta);
     writer.pod(session.tail_hidden_valid);
     writer.pod(session.text_committed_frontier);
@@ -306,6 +309,7 @@ SnapshotSession read_session(SnapshotReader& reader) {
     session.execution_frontier         = reader.pod<std::uint32_t>();
     session.text_kv_valid              = reader.pod<std::uint32_t>();
     session.mtp_kv_valid               = reader.pod<std::uint32_t>();
+    session.dflash_context_frontier    = reader.pod<std::uint32_t>();
     session.rope_delta                 = reader.pod<std::int32_t>();
     session.tail_hidden_valid          = reader.pod<std::uint8_t>();
     session.text_committed_frontier    = reader.pod<std::uint32_t>();
@@ -546,6 +550,7 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
     session.execution_frontier         = sequence.execution_frontier;
     session.text_kv_valid              = sequence.text_kv_valid;
     session.mtp_kv_valid               = sequence.mtp_kv_valid;
+    session.dflash_context_frontier    = sequence.dflash_context_frontier;
     session.rope_delta                 = sequence.rope_delta;
     session.tail_hidden_valid          = sequence.tail_hidden_valid ? 1 : 0;
     session.text_committed_frontier    = text_committed;
@@ -781,6 +786,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
         session.execution_frontier > session.text_committed_frontier ||
         session.text_committed_frontier > capacity ||
         session.mtp_kv_valid > session.backend_committed_frontier ||
+        session.dflash_context_frontier > session.text_committed_frontier ||
         session.backend_committed_frontier > capacity ||
         session.rebuild_work.tokens > session.execution_frontier ||
         session.rebuild_tail_begin > session.execution_frontier) {
@@ -1047,7 +1053,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
         sequence.ledger_frontier         = session.tokens;
         sequence.text_kv_valid           = session.text_kv_valid;
         sequence.mtp_kv_valid            = session.mtp_kv_valid;
-        sequence.dflash_context_frontier = 0;
+        sequence.dflash_context_frontier = session.dflash_context_frontier;
         sequence.rope_delta              = session.rope_delta;
         sequence.mtp_draft_count         = 0;
         sequence.mtp_drafts_pending      = false;
