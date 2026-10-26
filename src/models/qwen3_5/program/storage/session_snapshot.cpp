@@ -418,6 +418,8 @@ ProgramImpl::continuation_summary(const ContinuationHandle& continuation) const 
     return continuation_summary(continuation_states[ContractAccess::index(continuation)]);
 }
 
+// DFlash/DFlash2 local K/V rides in the StateImage payload; cross-backend
+// restore is gated by config/geometry equality below (restore_continuation).
 SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continuation,
                                                std::string_view model_binding) {
     if (!valid_continuation(continuation)) {
@@ -428,10 +430,6 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
     }
     if (has_context_transaction() || pending_transaction_) {
         throw std::logic_error("cannot snapshot a session during a resource transaction");
-    }
-    if (is_masked_draft_backend(speculative_backend)) {
-        throw std::invalid_argument(
-            "session persistence does not support the DFlash/DFlash2/DSpine backends");
     }
     const SequenceState& sequence = continuation_states[ContractAccess::index(continuation)];
 
@@ -692,10 +690,6 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
                                                      std::string_view model_binding) {
     if (has_context_transaction() || pending_transaction_) {
         throw std::logic_error("cannot restore a session during a resource transaction");
-    }
-    if (is_masked_draft_backend(speculative_backend)) {
-        throw std::invalid_argument(
-            "session persistence does not support the DFlash/DFlash2/DSpine backends");
     }
     if (hybrid_) {
         // Hybrid mode retains context in its prefix index and never holds a catalogued
