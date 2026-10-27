@@ -1,6 +1,8 @@
 #include "models/qwen3_5/program/planning/pressure_planner.h"
 #include "models/qwen3_5/program/planning/pressure_value_ranking.h"
 
+#include <iostream>
+
 namespace ninfer::models::qwen3_5::detail {
 
 namespace planning_detail {
@@ -352,6 +354,21 @@ std::uint32_t PressurePlanningSessionImpl::intern_target(std::uint32_t selected_
         .root_maximal         = root_maximal,
     });
     index_target(index);
+    // Diagnostic: the per-owner decisions of this committed target. root=1 marks a maximal target
+    // (root/escape-hatch) adopted under pressure; root=0 is a construction-selected candidate.
+    // EVICT frees the owner's device state; DEMOTE frees it but keeps the host copy matchable.
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        const CandidateVictimOptions& victim_options =
+            candidate_options[selected_candidate].victims[i];
+        const std::uint16_t choice = choices[i];
+        if (choice == 0) { continue; }
+        const bool is_evict     = choice == victim_options.eviction_choice;
+        const Owner& victim_owner = owners[victim_options.owner_index];
+        std::cerr << "[pressure] DECISION cand=" << selected_candidate
+                  << " root=" << (root_maximal ? 1 : 0)
+                  << " | owner=" << victim_owner.id.value
+                  << " | choice=" << (is_evict ? "EVICT" : "DEMOTE") << '\n';
+    }
     return index;
 }
 
@@ -475,6 +492,25 @@ void PressurePlanningSessionImpl::populate_options(std::uint32_t selected_candid
                     victim.preserve_choice = static_cast<std::uint16_t>(decisions.size());
                 }
             }
+        }
+        // Diagnostic: the options built for this victim, so a runtime trace shows whether a
+        // demote-to-host was even offered before the planner fell back to full eviction, and
+        // the host arena state that gated that offer.
+        {
+            const PressureDecision& evict_decision = decisions[victim.eviction_choice - 1U];
+            const bool have_host                     = program->host_kv_arena != nullptr;
+            std::cerr << "[pressure] owner=" << owner.id.value
+                      << " | role=" << (owner.shared ? "SHARED" : "PRIVATE")
+                      << " | kv_pages=" << evict_decision.effect.removed.device.main_kv_pages
+                      << " | backend_kv_pages=" << evict_decision.effect.removed.device.backend_kv_pages
+                      << " | state_slot=" << evict_decision.effect.removed.device.state_slots
+                      << " | host_arena=" << (have_host ? "AVAILABLE" : "NULL")
+                      << " | host_cap="
+                      << (have_host ? program->host_kv_arena->capacity_bytes() : std::size_t{0})
+                      << " | host_free="
+                      << (have_host ? program->host_kv_arena->free_bytes() : std::size_t{0})
+                      << " | demote_option=" << (victim.preserve_choice != 0 ? "YES" : "NO")
+                      << " | evict_option=YES" << '\n';
         }
         if (decisions.size() > std::numeric_limits<std::uint16_t>::max()) {
             throw std::overflow_error("pressure owner target count is not representable");
@@ -615,6 +651,32 @@ void PressurePlanningSessionImpl::set_eviction_licence(
     licence_spared_ranks_.assign(spared_ranks.begin(), spared_ranks.end());
 }
 
+// Returns the recency ranks of the tail owners ordered by descending value (most valuable first).
+// The escape-hatch ladder uses this to try sparing the most valuable owners first, so when not
+// all tail owners can be spared, the ones that stay spared are the most valuable.
+std::vector<std::uint32_t> PressurePlanningSessionImpl::value_rank_order(
+    runtime::PlanningCandidateId id, std::uint32_t sacrifice_oldest) {
+    if (scratch_live) { throw std::logic_error("pressure expansion scratch is live"); }
+    const auto selected = candidate_index(id);
+    populate_options(selected);
+    const std::uint32_t demote_count =
+        sacrifice_oldest < ranked_owner_count_ ? ranked_owner_count_ - sacrifice_oldest : 0;
+    // Collect recency ranks of tail owners with their value weights, sort descending by value.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranked; // (value_weight, recency_rank)
+    for (const auto& victim : candidate_options[selected].victims) {
+        const std::int32_t rank = recency_rank_[victim.owner_index];
+        if (rank >= 0 && static_cast<std::uint32_t>(rank) >= demote_count) {
+            ranked.push_back({victim.value_weight, static_cast<std::uint32_t>(rank)});
+        }
+    }
+    std::sort(ranked.begin(), ranked.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::uint32_t> order;
+    order.reserve(ranked.size());
+    for (const auto& [weight, rank] : ranked) { order.push_back(rank); }
+    return order;
+}
+
 qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_target(
     runtime::PlanningCandidateId id, std::uint32_t sacrifice_oldest,
     std::span<const std::uint32_t> spared_ranks, bool demote_kept) {
@@ -627,6 +689,19 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
     // caller left out of the recency order (rank -1) is always sacrificed, and a rank listed in
     // `spared_ranks` is kept even inside the sacrificed tail. `sacrifice_oldest` >= R means
     // sacrifice every ranked owner, which the caller instead routes through `root_maximal_target`.
+    // Diagnostic: the escape-hatch rung parameters, so the trace can show which rung was tried.
+    // NOTE: these [pressure]/[escape-hatch]/[evict] lines use raw std::cerr; concurrent request
+    // threads may interleave individual records. Acceptable for grep-based tracing, not for
+    // structured parsing.
+    std::cerr << "[escape-hatch] sacrifice_oldest=" << sacrifice_oldest
+              << " | ranked_owners=" << ranked_owner_count_
+              << " | demote_kept=" << (demote_kept ? "TRUE" : "FALSE")
+              << " | spared_ranks=[";
+    for (std::size_t i = 0; i < spared_ranks.size(); ++i) {
+        if (i != 0) { std::cerr << ","; }
+        std::cerr << spared_ranks[i];
+    }
+    std::cerr << "]" << '\n';
     const std::uint32_t demote_count =
         sacrifice_oldest < ranked_owner_count_ ? ranked_owner_count_ - sacrifice_oldest : 0;
     choice_scratch.clear();
@@ -646,6 +721,16 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
             choice = demote_kept && victim.preserve_choice != 0 ? victim.preserve_choice : 0U;
         }
         choice_scratch.push_back(choice);
+        // Diagnostic: this rung's decision for this victim (0 keeps it in place).
+        const Owner& victim_owner = owners[victim.owner_index];
+        const char* choice_name = choice == 0
+            ? "KEEP"
+            : (choice == victim.eviction_choice ? "EVICT" : "DEMOTE");
+        std::cerr << "[escape-hatch] owner=" << victim_owner.id.value
+                  << " | rank=" << rank
+                  << " | in_tail=" << (in_tail ? "YES" : "NO")
+                  << " | spared=" << (spared ? "YES" : "NO")
+                  << " | choice=" << choice_name << '\n';
     }
     // This is a rung of the root escape-hatch fallback, so it carries the same "maximal
     // fallback" diagnostic marking as `root_maximal_target`.
@@ -1153,14 +1238,22 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
         if (composed || composed_capture) {
             status = runtime::MaterializationPhysicalStatus::Infeasible;
             if (projected->blocked_host_allocation_bytes == 0 &&
-                program->physical_peak_fits(projected->demand.physical_peak_additional)) {
+                program->physical_peak_fits(projected->demand.physical_peak_additional,
+                                            projected->demand.planned_released)) {
                 status = runtime::MaterializationPhysicalStatus::Feasible;
             }
         }
     }
     const bool composed_valid = composed.has_value() || composed_capture.has_value();
     if (identity_target || composed_valid) {
-        node.assessed_residual                = program->materialization_deficit(*projected);
+        // Under the projected-occupancy model the candidate peak is no longer pre-netted, so the
+        // residual must subtract the plan's releases from occupancy -- the same model
+        // construction_residual uses -- otherwise assessed_residual reports the full pre-plan
+        // deficit (over-freeing) and diverges from construction_residual for every non-empty
+        // plan, forcing spurious requires_exact_feedback. added is empty: the residual is what
+        // remains after the plan's frees, it adds nothing.
+        node.assessed_residual = program->guided_materialization_deficit(
+            *projected, {.removed = projected->demand.planned_released, .added = {}});
         node.assessed_residual->host.kv_bytes = std::max(node.assessed_residual->host.kv_bytes,
                                                          projected->blocked_host_allocation_bytes);
     } else {
@@ -1552,7 +1645,8 @@ PressurePlanningSessionImpl::seal_capture(qwen3_5::AssessedPressureTarget&& asse
     std::optional<CapturePressureCandidate> sealed = std::move(assessed.capture_executable_);
     assessed.reset();
     if (sealed->impl_->blocked_host_allocation_bytes != 0 ||
-        !program->physical_peak_fits(sealed->impl_->demand.physical_peak_additional)) {
+        !program->physical_peak_fits(sealed->impl_->demand.physical_peak_additional,
+                                     sealed->impl_->demand.planned_released)) {
         return std::nullopt;
     }
     return sealed;

@@ -647,6 +647,58 @@ void test_kv_store(ninfer::DeviceContext& device) {
            "staged retained fork closes Device and Host ownership without leaks");
 }
 
+void test_pageable_host_kv_demote(ninfer::DeviceContext& device) {
+    ninfer::LayoutBuilder builder;
+    ninfer::DeviceKVPagePoolSpec page_spec{
+        .page_group_count = 8,
+        .geometry =
+            {
+                .page_tokens        = static_cast<std::uint32_t>(ninfer::kPagedKVPageSize),
+                .device_plane_order = ninfer::PagedKVPlaneOrder::PageMajor,
+                .planes = {{.dtype = ninfer::DType::BF16, .leading_extent = 8, .head_extent = 2}},
+            },
+    };
+    const ninfer::DeviceKVPagePoolLayout page_layout =
+        ninfer::plan_device_kv_page_pool(builder, page_spec);
+    const ninfer::KVExecutionTableLayout table_layout =
+        ninfer::plan_kv_execution_tables(builder, {.logical_page_capacity = 4, .table_rows = 2});
+    ninfer::DeviceArena arena(builder.finish(256));
+    const ninfer::DeviceSpan backing{arena.base(), arena.capacity()};
+    ninfer::DeviceKVPagePool physical_pages(backing, page_layout);
+    ninfer::KVExecutionTablePool physical_tables(backing, table_layout, physical_pages);
+    const ninfer::HostKVPageLayout host_layout =
+        ninfer::plan_host_kv_page_layout(physical_pages.geometry());
+    const std::array host_layouts{host_layout};
+
+    // A pageable arena is the context cache's fallback when WDDM clamps the pinned reservation
+    // to zero. The demote-to-host path must remain reachable over it: the extent store is built
+    // over the identical byte layout and the device->host copy is the same cudaMemcpy, so a KV
+    // page must still be storable in the pageable arena.
+    ninfer::HostKVArena host_arena(host_layout.page_stride * 8, host_layouts, /*pageable=*/true);
+    expect(host_arena.is_pageable(), "pageable host KV arena reports pageable backing");
+
+    store::LogicalKVPageStore pages(physical_pages, physical_pages.capacity_pages() + 8U);
+    store::HostKVExtentStore extents(host_arena, 8);
+    store::KVAddressSpaceStore addresses(pages, physical_tables, 4, 4);
+    const auto retained = addresses.create_active(1, 1, {});
+    expect(retained.has_value(), "pageable-store retained address");
+    if (!retained) { return; }
+    addresses.ensure_mapped_to_tokens(*retained, 64, device.stream);
+    device.synchronize();
+    addresses.commit_frontier(*retained, 64);
+    addresses.deactivate(*retained);
+    const std::array membership{addresses.logical_page(*retained, 0)};
+    auto backup = extents.prepare(pages, membership);
+    expect(backup.has_value(), "pageable-store Host extent reservation");
+    if (!backup) { return; }
+    physical_pages.copy_to_host(extents.device_sources(*backup), extents.writable_view(*backup),
+                                device.transfer_stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    (void)extents.publish(std::move(*backup));
+    expect(host_arena.occupied_bytes() == host_layout.page_stride,
+           "demote-to-host stashes a KV page in a pageable arena");
+}
+
 // Engine recovery rebuilds the context stores when a failed owner release leaves objects behind.
 // That is only sound if abandoning a store with live objects returns every Device page, growth
 // reservation, execution row and Host KV allocation to its pool.
@@ -760,6 +812,7 @@ int main() {
         test_state_store(device);
         test_kv_store(device);
         test_abandoned_stores_return_resources(device);
+        test_pageable_host_kv_demote(device);
         device.synchronize();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';

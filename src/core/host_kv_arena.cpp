@@ -221,8 +221,10 @@ void HostKVAllocation::disarm() noexcept {
 }
 
 HostKVArena::HostKVArena(std::size_t capacity_bytes,
-                         std::span<const HostKVPageLayout> supported_layouts)
+                         std::span<const HostKVPageLayout> supported_layouts,
+                         bool pageable)
     : capacity_bytes_(capacity_bytes),
+      pageable_(pageable),
       layouts_(supported_layouts.begin(), supported_layouts.end()) {
     for (std::size_t index = 0; index < layouts_.size(); ++index) {
         const HostKVPageLayout planned = plan_host_kv_page_layout(layouts_[index].geometry);
@@ -241,7 +243,10 @@ HostKVArena::HostKVArena(std::size_t capacity_bytes,
     }
 
     backing_ = std::make_unique<HostPages>(capacity_bytes_);
-    backing_->pin();
+    // A pageable arena is left unregistered: the block stays ordinary system RAM, which cudaMemcpy
+    // still reads and writes (slower than pinned DMA) but which is not charged against the GPU's
+    // VRAM budget. A pinned arena registers with every device context as before.
+    if (!pageable_) { backing_->pin(); }
     const auto smallest = std::min_element(
         layouts_.begin(), layouts_.end(), [](const HostKVPageLayout& a, const HostKVPageLayout& b) {
             return a.page_stride < b.page_stride;

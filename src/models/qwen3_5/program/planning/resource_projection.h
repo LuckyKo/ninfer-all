@@ -21,6 +21,11 @@ struct PhysicalDeviceResources {
 struct PhysicalHostResources {
     std::uint32_t state_slots = 0;
     std::size_t kv_bytes      = 0;
+    // Capability flag, not a byte budget: when the disk tier is active it is a valid demote
+    // target even when the pinned host arena is empty (e.g. WDDM clamps it to zero on a VRAM-full
+    // card). The disk tier manages its own budget via its LRU, so the planner treats it as
+    // unlimited and records no host occupancy for a demote routed there.
+    bool disk_preserve_available = false;
 
     [[nodiscard]] friend constexpr bool operator==(PhysicalHostResources,
                                                    PhysicalHostResources) noexcept = default;
@@ -45,6 +50,12 @@ struct PhysicalDemand {
     PhysicalResources physical_peak_additional;
     PhysicalResources final_removed;
     PhysicalResources final_added;
+    // Physical device/host resources the candidate's own pressure plan releases. A planned DEMOTE
+    // frees pages and StateImages that still live in physical_occupancy() until the plan executes,
+    // so feasibility checks subtract this from current occupancy (see physical_peak_fits) rather
+    // than netting it against the candidate's additional demand. It is the joint unique-object
+    // removal, not final_removed (which also re-attributes ownership without changing occupancy).
+    PhysicalResources planned_released;
 
     [[nodiscard]] friend constexpr bool operator==(const PhysicalDemand&,
                                                    const PhysicalDemand&) noexcept = default;
