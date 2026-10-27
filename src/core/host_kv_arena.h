@@ -196,7 +196,15 @@ private:
 
 class HostKVArena {
 public:
-    HostKVArena(std::size_t capacity_bytes, std::span<const HostKVPageLayout> supported_layouts);
+    // `pageable` selects the backing store. By default the block is registered with every device
+    // context (pinned), which makes device<->host copies DMA-fast but, on Windows, charges it
+    // against the GPU's VRAM budget. A pageable arena keeps the identical byte layout and the same
+    // cudaMemcpy calls work unchanged -- only the copies run at pageable speed (~2-3 GiB/s) instead
+    // of pinned DMA. Used when WDDM clamps the pinned reservation to zero so states can still be
+    // stashed in host RAM without competing for VRAM.
+    HostKVArena(std::size_t capacity_bytes,
+                std::span<const HostKVPageLayout> supported_layouts,
+                bool pageable = false);
 
     HostKVArena(const HostKVArena&)            = delete;
     HostKVArena& operator=(const HostKVArena&) = delete;
@@ -204,6 +212,10 @@ public:
     HostKVArena& operator=(HostKVArena&&)      = delete;
 
     [[nodiscard]] std::size_t capacity_bytes() const noexcept { return capacity_bytes_; }
+
+    // True when this arena is backed by pageable system RAM rather than pinned host memory.
+    // Consumers are unaffected (cudaMemcpy accepts either); this only drives startup reporting.
+    [[nodiscard]] bool is_pageable() const noexcept { return pageable_; }
 
     [[nodiscard]] std::size_t occupied_bytes() const noexcept { return occupied_bytes_; }
 
@@ -269,6 +281,7 @@ private:
 
     std::unique_ptr<HostPages> backing_;
     std::size_t capacity_bytes_ = 0;
+    bool pageable_ = false;
     std::size_t occupied_bytes_ = 0;
     std::vector<HostKVPageLayout> layouts_;
     std::vector<Descriptor> descriptors_;

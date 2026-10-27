@@ -404,7 +404,10 @@ public:
             rung.demote_kept = demote_adoptable[lo] >= 0
                                    ? demote_adoptable[lo] == 1
                                    : rung_fit(id, lo, {}, true) == RungFit::Adoptable;
-            for (std::uint32_t rank = ranked - lo; rank < ranked; ++rank) {
+            // Iterate tail owners in value-aware order (most valuable first) so the greedy
+            // search prefers sparing the most valuable owners when not all can be spared.
+            const auto value_order = session.value_rank_order(id, lo);
+            for (const auto rank : value_order) {
                 if (session.optional_targets_remaining() == 0) { break; }
                 rung.spared.push_back(rank);
                 const RungFit fit = rung_fit(id, lo, rung.spared, rung.demote_kept);

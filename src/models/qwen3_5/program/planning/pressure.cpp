@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -282,7 +283,7 @@ select_kv_pressure_actions(const KVAddressSpaceStore& addresses, LogicalKVPageSt
             device_remaining -= count;
             end = action.begin_page;
 
-            if (!require_host) {
+            if (!require_host && host_extents != nullptr) {
                 if (count != 0 &&
                     layout.page_stride > std::numeric_limits<std::size_t>::max() / count) {
                     throw std::overflow_error("pressure Host KV extent size overflow");
@@ -300,8 +301,7 @@ select_kv_pressure_actions(const KVAddressSpaceStore& addresses, LogicalKVPageSt
         }
     };
     select_device_runs(true);
-    if (device_remaining != 0 && selection.host_bytes_remaining == 0 && host_allocation_available &&
-        host_extents != nullptr) {
+    if (device_remaining != 0 && selection.host_bytes_remaining == 0 && host_allocation_available) {
         select_device_runs(false);
     }
     return selection;
@@ -626,8 +626,8 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pre
             state_change = qwen3_5::detail::PressureStateDecision::DemoteSharedToHost;
             ++option.effect.added.host.state_slots;
             append_pressure_transfer(option, state_transfer_requirement(
-                                                 host_state_images->layout(),
-                                                 runtime::ContextTransferDirection::DeviceToHost));
+                host_state_images->layout(),
+                runtime::ContextTransferDirection::DeviceToHost));
         }
         if (state_change != qwen3_5::detail::PressureStateDecision::None) {
             if (state_change != qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate) {
@@ -765,6 +765,20 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
         return std::nullopt;
     }
 
+    // The disk tier is a valid demote target when present, even with an empty pinned host arena
+    // (WDDM clamps host KV to zero on a VRAM-full card). Demotes routed there record no host
+    // occupancy; the existing disk-spill path persists them.
+    const bool disk_preserve_available = disk_kv != nullptr;
+
+    // A source FULLY relocated off the device must not keep its exclusive device StateImage slots:
+    // once none of its KV remains device-resident, leaving its state on the device pins a scarce
+    // device state slot for a source that is no longer active on the device (the return-to-source
+    // candidate is then rejected on device state capacity even though its KV restore fits). A PARTIAL
+    // demote keeps the source device-resident, so it must retain its state. We set this only when
+    // the option removes the source's entire KV footprint (see the check below, after the KV actions
+    // are emitted); add_state then releases the source's exclusive endpoint state.
+    bool source_demoted_to_host = false;
+
     qwen3_5::detail::PressureDecision option;
     if (current != nullptr) {
         option.state_changes      = current->state_changes;
@@ -831,7 +845,8 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
                                                    "pressure extension added"),
         };
         const detail::PhysicalResources residual = pressure_residual(deficit, extension_effect);
-        if ((residual.device.state_slots == 0 && residual.host.state_slots == 0) ||
+        if ((residual.device.state_slots == 0 && residual.host.state_slots == 0 &&
+             !source_demoted_to_host) ||
             checkpoint_was_dropped || already_changed || !state_store->valid(state) ||
             state_store->role(state) != StateImageRole::CheckpointImmutable ||
             state_store->source_pins(state) != 0 ||
@@ -848,16 +863,22 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
             change = endpoint_host_drop;
             ++option.effect.removed.host.state_slots;
         } else if (!protected_state && state_exclusive_to_sequence(sequence, state) &&
-                   residual.device.state_slots != 0 && residency == StateReplicaResidency::Both) {
+                   (residual.device.state_slots != 0 || source_demoted_to_host) &&
+                   residency == StateReplicaResidency::Both) {
             change = endpoint_drop;
         } else if (!protected_state && state_exclusive_to_sequence(sequence, state) &&
-                   residual.device.state_slots != 0 &&
-                   residency == StateReplicaResidency::DeviceOnly && host_state_images != nullptr) {
+                   (residual.device.state_slots != 0 || source_demoted_to_host) &&
+                   residency == StateReplicaResidency::DeviceOnly &&
+                   (host_state_images != nullptr || disk_preserve_available)) {
             change = endpoint_demote;
-            ++option.effect.added.host.state_slots;
-            append_pressure_transfer(option, state_transfer_requirement(
-                                                 host_state_images->layout(),
-                                                 runtime::ContextTransferDirection::DeviceToHost));
+            // With no host state store the image is demoted to disk: record no host occupancy and
+            // no device-to-host transfer; the disk-spill path persists the image.
+            if (host_state_images != nullptr) {
+                ++option.effect.added.host.state_slots;
+                append_pressure_transfer(option, state_transfer_requirement(
+                    host_state_images->layout(),
+                    runtime::ContextTransferDirection::DeviceToHost));
+            }
         } else {
             return false;
         }
@@ -870,10 +891,6 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
         return true;
     };
 
-    // A typed rewrite is the less destructive state relief while the endpoint remains usable.
-    if (sequence.rewrite_state) { (void)add_state(*sequence.rewrite_state, true); }
-    (void)add_state(sequence.state.read, false);
-
     std::size_t host_kv_remaining = deficit.host.kv_bytes;
     const auto add_kv = [&](const KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
                             KVAddressSpaceHandle address, std::uint32_t requested,
@@ -884,7 +901,8 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
         const bool backend           = resource == runtime::ContextResourceClass::BackendKV;
         KVPressureSelection selected = select_kv_pressure_actions(
             addresses, pages, host_kv_extents.get(),
-            host_kv_arena != nullptr && host_kv_extents != nullptr, address, mapped_limit,
+            (host_kv_arena != nullptr && host_kv_extents != nullptr) || disk_preserve_available,
+            address, mapped_limit,
             requested, host_kv_remaining, resource, changes,
             [&](std::uint32_t page, LogicalKVPageHandle logical,
                 qwen3_5::detail::PressureKVDecisionKind action) {
@@ -922,6 +940,40 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
                option.backend_kv_changes, option.effect.removed.device.backend_kv_pages,
                runtime::ContextResourceClass::BackendKV, 0x4241434bULL);
     }
+    // If this option FULLY relocates the source off the device (removes its entire KV footprint
+    // in both streams), the source is no longer device-resident and must not keep its exclusive
+    // device StateImage slots (a host-resident source pinning a scarce device state slot makes the
+    // return-to-source candidate rejected on state even though its KV restore fits). A PARTIAL demote
+    // leaves the source device-resident, so it must retain its state — hence require the option to
+    // remove the whole footprint, not merely emit one DemoteToHost. add_state's exclusivity/immutability
+    // guards keep the release confined to slots the source owns.
+    // Note: option.effect.removed.device.*_pages is this option's cumulative count of DISTINCT
+    // device pages removed for THIS source only (seeded from `current`, then extended by add_kv;
+    // select_kv_pressure_actions rejects already-marked pages, so the two are disjoint and bounded
+    // by the footprint). Thus `removed >= footprint` is effectively exact full relocation.
+    const std::uint32_t main_footprint =
+        text_kv_addresses->mapped_pages(sequence.kv->text);
+    const std::uint32_t backend_footprint =
+        (sequence.kv->backend && backend_kv_addresses)
+            ? backend_kv_addresses->mapped_pages(*sequence.kv->backend)
+            : 0U;
+    const bool any_kv_demoted =
+        std::any_of(option.main_kv_changes.begin(), option.main_kv_changes.end(),
+                    [](const qwen3_5::detail::PressureKVDecision& action) {
+                        return action.kind ==
+                               qwen3_5::detail::PressureKVDecisionKind::DemoteToHost;
+                    }) ||
+        std::any_of(option.backend_kv_changes.begin(), option.backend_kv_changes.end(),
+                    [](const qwen3_5::detail::PressureKVDecision& action) {
+                        return action.kind ==
+                               qwen3_5::detail::PressureKVDecisionKind::DemoteToHost;
+                    });
+    source_demoted_to_host =
+        any_kv_demoted &&
+        option.effect.removed.device.main_kv_pages >= main_footprint &&
+        option.effect.removed.device.backend_kv_pages >= backend_footprint;
+    if (sequence.rewrite_state) { (void)add_state(*sequence.rewrite_state, true); }
+    (void)add_state(sequence.state.read, false);
     if (option.state_changes.size() + option.main_kv_changes.size() +
             option.backend_kv_changes.size() ==
         initial_actions) {
@@ -2219,6 +2271,42 @@ bool ProgramImpl::compose_pressure_candidate(
     const std::optional<detail::PressureTargetProjection> projection = evaluate_pressure_target(
         &*protection, pressure_owners, details.pressure_options, shared_pressure_owners,
         details.shared_pressure_options, &host_last_reference_releases);
+    // [eval_pressure] diagnostic: the escape-hatch DEMOTE path is only observable here. Log
+    // whether the joint evaluation discarded the target (nullopt) or produced a projection,
+    // and the unique-object removal it computed, so a "removed=0" revalidate can be attributed
+    // to either a discarded candidate or a missing removal set.
+    {
+        std::uint32_t demote_options = 0;
+        std::uint32_t option_effect_removed = 0;
+        for (const auto& option : details.pressure_options) {
+            bool is_demote = !option.evicts_continuation;
+            for (const auto& change : option.state_changes) {
+                if (change == qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost ||
+                    change == qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost ||
+                    change == qwen3_5::detail::PressureStateDecision::DemoteSharedToHost) {
+                    is_demote = true;
+                }
+            }
+            for (const auto& action : option.main_kv_changes) {
+                if (action.kind == qwen3_5::detail::PressureKVDecisionKind::DemoteToHost) {
+                    is_demote = true;
+                }
+            }
+            if (is_demote) { ++demote_options; }
+            option_effect_removed += option.effect.removed.device.main_kv_pages;
+        }
+        std::cerr << "[eval_pressure] options=" << details.pressure_options.size()
+                  << " demote_options=" << demote_options
+                  << " option_effect_removed.main_kv=" << option_effect_removed;
+        if (!projection) {
+            std::cerr << " -> NULLOPT (candidate discarded)\n";
+        } else {
+            std::cerr << " -> removed.main_kv=" << projection->unique_object_delta.removed
+                      .device.main_kv_pages
+                      << " removed.state_slots=" << projection->unique_object_delta.removed
+                      .device.state_slots << '\n';
+        }
+    }
     if (!projection) { return false; }
     const detail::PhysicalResources& removed = projection->unique_object_delta.removed;
     const detail::PhysicalResources& added   = projection->unique_object_delta.added;
@@ -2367,8 +2455,15 @@ bool ProgramImpl::compose_pressure_candidate(
         checked_resource_sum(details.demand.reservation_credit, removed);
     details.demand.reservation_added =
         checked_resource_sum(details.demand.reservation_added, added);
-    details.demand.physical_peak_additional = positive_resource_difference(
-        checked_resource_sum(details.demand.physical_peak_additional, added), removed);
+    // The candidate's peak is its own incremental demand. A pressure plan's releases free OTHER
+    // owners' pages, which still occupy the device until the plan executes, so they must NOT be
+    // netted against this demand (that clamped at zero and left the still-occupied pages in the
+    // fit check). Record them as planned_released; physical_peak_fits subtracts them from
+    // occupancy at the feasibility gates. `added` (ownership transfers) still raises the peak.
+    details.demand.physical_peak_additional =
+        checked_resource_sum(details.demand.physical_peak_additional, added);
+    details.demand.planned_released =
+        checked_resource_sum(details.demand.planned_released, removed);
     details.demand.final_removed =
         checked_resource_sum(checked_resource_sum(details.demand.final_removed, removed),
                              projection->ownership_transfer_delta.removed);
@@ -2410,7 +2505,8 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
     const std::optional<MaterializationSourceProtection> protection =
         materialization_source_protection(details);
     if (!protection) { return runtime::PreflightStatus::StalePolicyState; }
-    if (!physical_peak_fits(details.demand.physical_peak_additional)) {
+    if (!physical_peak_fits(details.demand.physical_peak_additional,
+                            details.demand.planned_released)) {
         return runtime::PreflightStatus::StalePolicyState;
     }
     const std::size_t victim_count        = details.pressure_options.size();
@@ -2637,8 +2733,9 @@ detail::PhysicalResources ProgramImpl::admission_capacity() const noexcept {
             },
         .host =
             {
-                .state_slots = host_state_images ? host_state_images->capacity() : 0U,
-                .kv_bytes    = host_kv_arena ? host_kv_arena->capacity_bytes() : 0U,
+                .state_slots             = host_state_images ? host_state_images->capacity() : 0U,
+                .kv_bytes                = host_kv_arena ? host_kv_arena->capacity_bytes() : 0U,
+                .disk_preserve_available = disk_kv != nullptr,
             },
     };
 }
@@ -2648,12 +2745,16 @@ bool ProgramImpl::isolated_request_feasible(const RequestBasePlan& base) const n
     const detail::PhysicalResources capacity = admission_capacity();
     const auto fits                          = [](detail::PhysicalResources value,
                          detail::PhysicalResources limit) noexcept {
+        // When the disk tier is active it is a valid demote target, so KV that would have been
+        // counted against the pinned host arena is instead bounded by the disk tier's own budget.
+        // Treat host KV as unlimited in that case; the zero-disk path is unchanged.
+        const bool host_kv_unbounded = limit.host.disk_preserve_available;
         return value.device.active_lanes <= limit.device.active_lanes &&
                value.device.state_slots <= limit.device.state_slots &&
                value.device.main_kv_pages <= limit.device.main_kv_pages &&
                value.device.backend_kv_pages <= limit.device.backend_kv_pages &&
                value.host.state_slots <= limit.host.state_slots &&
-               value.host.kv_bytes <= limit.host.kv_bytes;
+               (host_kv_unbounded || value.host.kv_bytes <= limit.host.kv_bytes);
     };
     return fits(base.impl_->root_demand.physical_peak_additional, capacity) &&
            fits(base.impl_->root_demand.final_added, capacity);
@@ -2687,12 +2788,16 @@ bool ProgramImpl::persistent_backfill_safe(
     const detail::PhysicalResources capacity = admission_capacity();
     const auto fits                          = [](detail::PhysicalResources value,
                          detail::PhysicalResources limit) noexcept {
+        // When the disk tier is active it is a valid demote target, so KV that would have been
+        // counted against the pinned host arena is instead bounded by the disk tier's own budget.
+        // Treat host KV as unlimited in that case; the zero-disk path is unchanged.
+        const bool host_kv_unbounded = limit.host.disk_preserve_available;
         return value.device.active_lanes <= limit.device.active_lanes &&
                value.device.state_slots <= limit.device.state_slots &&
                value.device.main_kv_pages <= limit.device.main_kv_pages &&
                value.device.backend_kv_pages <= limit.device.backend_kv_pages &&
                value.host.state_slots <= limit.host.state_slots &&
-               value.host.kv_bytes <= limit.host.kv_bytes;
+               (host_kv_unbounded || value.host.kv_bytes <= limit.host.kv_bytes);
     };
     const detail::PhysicalDemand& head = blocked_head.impl_->root_demand;
     return fits(checked_resource_sum(borrowers, head.physical_peak_additional), capacity) &&

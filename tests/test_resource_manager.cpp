@@ -616,6 +616,8 @@ public:
                            std::span<const std::uint32_t> spared_ranks = {},
                            bool demote_kept                            = true);
     [[nodiscard]] std::uint32_t ranked_owner_count() const;
+    [[nodiscard]] std::vector<std::uint32_t>
+    value_rank_order(PlanningCandidateId candidate, std::uint32_t sacrifice_oldest);
     void set_eviction_licence(std::uint32_t oldest_licensed,
                               std::span<const std::uint32_t> spared_ranks = {});
     struct Cursor;
@@ -1569,6 +1571,23 @@ FakePressurePlanningSession::maximal_target(PlanningCandidateId candidate) {
 
 std::uint32_t FakePressurePlanningSession::ranked_owner_count() const {
     return ranked_owner_count_;
+}
+
+// Mirrors the real session's value-aware tail-owner order. The fake carries no per-owner value
+// weights, so it returns the tail ranks in the same ascending order the planner iterated them
+// before value-ordering was introduced ([ranked_owner_count - sacrifice_oldest ..
+// ranked_owner_count - 1]); this keeps the existing ladder tests' behaviour unchanged.
+std::vector<std::uint32_t>
+FakePressurePlanningSession::value_rank_order(PlanningCandidateId candidate,
+                                              std::uint32_t sacrifice_oldest) {
+    (void)candidate;
+    const std::uint32_t demote_count =
+        sacrifice_oldest < ranked_owner_count_ ? ranked_owner_count_ - sacrifice_oldest : 0;
+    std::vector<std::uint32_t> order;
+    for (std::uint32_t rank = demote_count; rank < ranked_owner_count_; ++rank) {
+        order.push_back(rank);
+    }
+    return order;
 }
 
 void FakePressurePlanningSession::set_eviction_licence(
