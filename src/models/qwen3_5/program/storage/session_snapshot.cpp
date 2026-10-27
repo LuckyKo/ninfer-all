@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iostream>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -907,9 +908,56 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
     }
 
     DeviceKVPagePool& text_device_pool = text_kv_pages->physical_pool();
-    if (text_device_pool.available_pages() < session.text_pages ||
-        (backend_layout &&
-         backend_kv_pages->physical_pool().available_pages() < session.backend_pages)) {
+    const auto kv_fits = [&]() {
+        if (text_device_pool.available_pages() < session.text_pages) { return false; }
+        if (backend_layout &&
+            backend_kv_pages->physical_pool().available_pages() < session.backend_pages) {
+            return false;
+        }
+        return true;
+    };
+    // Reclaim capacity from retired (Catalogued) continuations before giving up: a catalogued
+    // sequence holds device KV pages and device StateImages but is not generating, so releasing it
+    // frees both. Active in-flight requests are never touched. This mirrors hybrid_make_room
+    // (prefix/hybrid_program.cpp:658) for the Legacy context-cache path. Recency-aware demote-to-
+    // host ranking lives in the pressure planner and is not reachable from a bare restore, so
+    // victims are released in slot order. A catalogued owner that frees >0 exclusive device pages
+    // now is preferred; only when none exists but catalogued owners still holding KV remain is one
+    // of those evicted anyway, because releasing it can unshare pages a co-resident owner then
+    // reclaims (two owners sharing every page each report zero until one is dropped). A catalogued
+    // owner holding no KV is never a candidate: it cannot help a KV deficit. The exclusive-page probe
+    // (owner_exclusive_resources) is guarded: a throw marks the owner "not provably useful" but leaves
+    // it eligible for the fallback, so this loop only ever raises invalid_argument for a real shortfall.
+    while (!kv_fits()) {
+        std::optional<std::uint32_t> useful;   // frees >0 exclusive device pages right now
+        std::optional<std::uint32_t> fallback; // any catalogued owner still holding KV
+        for (std::uint32_t index = 0; index < continuation_capacity; ++index) {
+            if (continuation_slots[index].role != ContinuationSlotRole::Catalogued) { continue; }
+            const SequenceState& candidate = continuation_states[index];
+            if (!candidate.kv) { continue; }
+            if (!fallback) { fallback = index; }
+            std::uint32_t main    = 0;
+            std::uint32_t backend = 0;
+            try {
+                const detail::PhysicalResources freed = owner_exclusive_resources(candidate);
+                main    = freed.device.main_kv_pages;
+                backend = freed.device.backend_kv_pages;
+            } catch (...) { main = backend = 0; }
+            if (main != 0 || backend != 0) { useful = index; break; }
+        }
+        const std::optional<std::uint32_t> victim = useful ? useful : fallback;
+        if (!victim) { break; }
+        release_continuation_slot_best_effort(*victim);
+        // Diagnostic: the Legacy session-restore make-room path evicted a catalogued owner to
+        // fit the free KV capacity. path=RESTORE is distinct from the pressure planner; reason
+        // shows whether the victim freed exclusive device pages (useful) or was a fallback.
+        // This trace targets capacity-pressure evictions only; normal request-completion releases
+        // (commit.cpp) and transaction/restore rollbacks are intentionally not instrumented.
+        std::cerr << "[evict] slot=" << *victim
+                  << " | reason=" << (useful ? "useful" : "fallback")
+                  << " | path=RESTORE" << '\n';
+    }
+    if (!kv_fits()) {
         throw std::invalid_argument(
             "session snapshot does not fit the free KV capacity; evict other sessions first");
     }

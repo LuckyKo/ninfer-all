@@ -1167,6 +1167,59 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         throw std::overflow_error("active optional StateImage entitlement overflow");
     }
     active.state_slots += plan->active_optional_resources.device.state_slots;
+    detail::PhysicalResources retained_tail_added            = {};
+    detail::PhysicalResources retained_tail_removed          = {};
+    detail::PhysicalResources retained_tail_preparation_peak = {};
+    const auto plan_retained_tail_release =
+        [&](KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
+            KVAddressSpaceHandle address, std::uint32_t frontier, std::uint32_t active_pages,
+            std::uint32_t missing_source_pages, bool prefix_fork, bool& staged,
+            runtime::ContextResourceClass resource) {
+            const std::uint32_t required = kv_pages_for_tokens(frontier);
+            const std::uint64_t final_without_release =
+                static_cast<std::uint64_t>(required) + active_pages;
+            const std::uint32_t capacity = pages.physical_pool().usable_pages();
+            if (final_without_release <= capacity) { return true; }
+            if (!prefix_fork || frontier == 0 ||
+                frontier % static_cast<std::uint32_t>(kPagedKVPageSize) == 0 ||
+                final_without_release != static_cast<std::uint64_t>(capacity) + 1U ||
+                required > addresses.mapped_pages(address)) {
+                return false;
+            }
+            const LogicalKVPageHandle tail = addresses.logical_page(address, required - 1U);
+            if (pages.address_references(tail) != 1 || pages.writer_references(tail) != 0 ||
+                addresses.has_active_reference(tail)) {
+                return false;
+            }
+            staged                 = true;
+            const bool backend     = resource == runtime::ContextResourceClass::BackendKV;
+            std::uint32_t& removed = backend ? retained_tail_removed.device.backend_kv_pages
+                                             : retained_tail_removed.device.main_kv_pages;
+            std::uint32_t& preparation =
+                backend ? retained_tail_preparation_peak.device.backend_kv_pages
+                        : retained_tail_preparation_peak.device.main_kv_pages;
+            removed     = 1;
+            preparation = missing_source_pages + 1U;
+            if (!pages.host_resident(tail)) {
+                const std::size_t stride =
+                    plan_host_kv_page_layout(pages.physical_pool().geometry()).page_stride;
+                if (stride > std::numeric_limits<std::size_t>::max() -
+                         retained_tail_added.host.kv_bytes) {
+                    throw std::overflow_error("retained KV tail Host backup size overflow");
+                }
+                retained_tail_added.host.kv_bytes += stride;
+                add_kv_transfer(resource, runtime::ContextTransferDirection::DeviceToHost,
+                                pages, 1);
+                plan->needs_transfer = true;
+            }
+            return true;
+        };
+    const auto stage_peak = [](std::uint32_t added_pages, std::uint32_t removed_pages,
+                               std::uint32_t preparation_pages) {
+        const std::uint32_t settled =
+            added_pages > removed_pages ? added_pages - removed_pages : 0U;
+        return std::max(settled, preparation_pages);
+    };
     if ((source != nullptr || shared_source != nullptr) &&
         plan->source_mode == runtime::PrivateSourceMode::Retain) {
         const SequenceKVBundle* source_kv =
@@ -1212,53 +1265,9 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
             }
             source_replica_additions.device.backend_kv_pages = backend_required - backend_device;
         }
-        detail::PhysicalResources retained_tail_added;
-        detail::PhysicalResources retained_tail_removed;
-        detail::PhysicalResources retained_tail_preparation_peak;
-        const auto plan_retained_tail_release =
-            [&](KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
-                KVAddressSpaceHandle address, std::uint32_t frontier, std::uint32_t active_pages,
-                std::uint32_t missing_source_pages, bool prefix_fork, bool& staged,
-                runtime::ContextResourceClass resource) {
-                const std::uint32_t required = kv_pages_for_tokens(frontier);
-                const std::uint64_t final_without_release =
-                    static_cast<std::uint64_t>(required) + active_pages;
-                const std::uint32_t capacity = pages.physical_pool().usable_pages();
-                if (final_without_release <= capacity) { return true; }
-                if (!prefix_fork || frontier == 0 ||
-                    frontier % static_cast<std::uint32_t>(kPagedKVPageSize) == 0 ||
-                    final_without_release != static_cast<std::uint64_t>(capacity) + 1U ||
-                    required > addresses.mapped_pages(address)) {
-                    return false;
-                }
-                const LogicalKVPageHandle tail = addresses.logical_page(address, required - 1U);
-                if (pages.address_references(tail) != 1 || pages.writer_references(tail) != 0 ||
-                    addresses.has_active_reference(tail)) {
-                    return false;
-                }
-                staged                 = true;
-                const bool backend     = resource == runtime::ContextResourceClass::BackendKV;
-                std::uint32_t& removed = backend ? retained_tail_removed.device.backend_kv_pages
-                                                 : retained_tail_removed.device.main_kv_pages;
-                std::uint32_t& preparation =
-                    backend ? retained_tail_preparation_peak.device.backend_kv_pages
-                            : retained_tail_preparation_peak.device.main_kv_pages;
-                removed     = 1;
-                preparation = missing_source_pages + 1U;
-                if (!pages.host_resident(tail)) {
-                    const std::size_t stride =
-                        plan_host_kv_page_layout(pages.physical_pool().geometry()).page_stride;
-                    if (stride > std::numeric_limits<std::size_t>::max() -
-                                     retained_tail_added.host.kv_bytes) {
-                        throw std::overflow_error("retained KV tail Host backup size overflow");
-                    }
-                    retained_tail_added.host.kv_bytes += stride;
-                    add_kv_transfer(resource, runtime::ContextTransferDirection::DeviceToHost,
-                                    pages, 1);
-                    plan->needs_transfer = true;
-                }
-                return true;
-            };
+        retained_tail_added            = {};
+        retained_tail_removed        = {};
+        retained_tail_preparation_peak = {};
         if (!plan_retained_tail_release(
                 *text_kv_addresses, *text_kv_pages, source_kv->text, plan->reuse_base,
                 active_resources.device.main_kv_pages,
@@ -1307,12 +1316,6 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         credit.device.backend_kv_pages  = retained_tail_removed.device.backend_kv_pages;
         removed.device.main_kv_pages    = retained_tail_removed.device.main_kv_pages;
         removed.device.backend_kv_pages = retained_tail_removed.device.backend_kv_pages;
-        const auto stage_peak           = [](std::uint32_t added_pages, std::uint32_t removed_pages,
-                                   std::uint32_t preparation_pages) {
-            const std::uint32_t settled =
-                added_pages > removed_pages ? added_pages - removed_pages : 0U;
-            return std::max(settled, preparation_pages);
-        };
         if (plan->text_retained_tail_release) {
             physical_peak.device.main_kv_pages =
                 stage_peak(added.device.main_kv_pages, retained_tail_removed.device.main_kv_pages,
@@ -1445,6 +1448,43 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
     conversions = convertible_source_resources(exclusive_active, conversions);
     const detail::PhysicalDeviceResources exclusive_additional =
         additional_resources(exclusive_active, conversions);
+    retained_tail_added            = {};
+    retained_tail_removed        = {};
+    retained_tail_preparation_peak = {};
+    if (source != nullptr && source->kv) {
+        // Consume-specific netting: the predicate's `required` already counts the full prefix
+        // pages (including the non-aligned partial), so `active_pages` must carry only the pages
+        // beyond the whole prefix -- the leftover partial page is what pushes the claim to
+        // capacity + 1 and is resolved by the staged tail release. This differs from the Retain
+        // branch, which passes the candidate's own full window (it keeps a private prefix copy).
+        // The fit decision is intentionally deferred to physical_peak_fits, so the return value
+        // is discarded here.
+        const std::uint32_t page_size        = static_cast<std::uint32_t>(kPagedKVPageSize);
+        const std::uint32_t main_full_pages  = plan->reuse_base / page_size;
+        const std::uint32_t consume_backend_frontier =
+            backend_frontier_at(speculative_backend, plan->reuse_base);
+        const std::uint32_t backend_full_pages = consume_backend_frontier / page_size;
+        if (main_full_pages > exclusive_active.main_kv_pages) {
+            throw std::logic_error("consumed prefix exceeds its active KV entitlement");
+        }
+        (void)plan_retained_tail_release(
+            *text_kv_addresses, *text_kv_pages, source->kv->text, plan->reuse_base,
+            exclusive_active.main_kv_pages - main_full_pages,
+            shared_replica_additions.device.main_kv_pages,
+            plan->text_prefix_fork_required, plan->text_retained_tail_release,
+            runtime::ContextResourceClass::MainKV);
+        if (source->kv->backend) {
+            if (backend_full_pages > exclusive_active.backend_kv_pages) {
+                throw std::logic_error("consumed Backend prefix exceeds its active KV entitlement");
+            }
+            (void)plan_retained_tail_release(
+                *backend_kv_addresses, *backend_kv_pages, *source->kv->backend,
+                consume_backend_frontier, exclusive_active.backend_kv_pages - backend_full_pages,
+                shared_replica_additions.device.backend_kv_pages,
+                plan->backend_prefix_fork_required, plan->backend_retained_tail_release,
+                runtime::ContextResourceClass::BackendKV);
+        }
+    }
     detail::PhysicalResources reservation_added{.device = exclusive_additional};
     if (shared_replica_additions.device.main_kv_pages >
             std::numeric_limits<std::uint32_t>::max() - reservation_added.device.main_kv_pages ||
@@ -1471,11 +1511,30 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
                                                   .host   = preparation_retained_host};
     const detail::PhysicalResources early_source_release =
         positive_difference(source_resources, reused_source);
+    detail::PhysicalResources physical_peak_additional =
+        positive_difference(reservation_added, early_source_release);
+    detail::PhysicalResources reservation_credit{.device = conversions};
+    if (plan->text_retained_tail_release) {
+        physical_peak_additional.device.main_kv_pages =
+            stage_peak(exclusive_additional.main_kv_pages +
+                       shared_replica_additions.device.main_kv_pages,
+                       retained_tail_removed.device.main_kv_pages,
+                       retained_tail_preparation_peak.device.main_kv_pages);
+        reservation_credit.device.main_kv_pages += retained_tail_removed.device.main_kv_pages;
+    }
+    if (plan->backend_retained_tail_release) {
+        physical_peak_additional.device.backend_kv_pages =
+            stage_peak(exclusive_additional.backend_kv_pages +
+                       shared_replica_additions.device.backend_kv_pages,
+                       retained_tail_removed.device.backend_kv_pages,
+                       retained_tail_preparation_peak.device.backend_kv_pages);
+        reservation_credit.device.backend_kv_pages += retained_tail_removed.device.backend_kv_pages;
+    }
     plan->demand = detail::PhysicalDemand{
         .active_entitlement       = active_resources,
         .reservation_added        = reservation_added,
-        .reservation_credit       = {.device = conversions},
-        .physical_peak_additional = positive_difference(reservation_added, early_source_release),
+        .reservation_credit       = reservation_credit,
+        .physical_peak_additional = physical_peak_additional,
         .final_removed            = source_resources,
         .final_added              = final_added,
     };

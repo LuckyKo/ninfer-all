@@ -710,6 +710,10 @@ public:
                            bool demote_kept                            = true);
     // Number of owners in the recency order; bounds the escape-hatch ladder.
     [[nodiscard]] std::uint32_t ranked_owner_count() const;
+    // Returns the recency ranks of the tail owners ordered by descending value (most valuable
+    // first). The escape-hatch ladder uses this to try sparing the most valuable owners first.
+    [[nodiscard]] std::vector<std::uint32_t>
+    value_rank_order(runtime::PlanningCandidateId candidate, std::uint32_t sacrifice_oldest);
     // Licences incremental eviction of the `oldest_licensed` oldest ranked owners except
     // `spared_ranks`; see PressurePlanningSessionImpl::owner_eviction_licensed.
     void set_eviction_licence(std::uint32_t oldest_licensed,

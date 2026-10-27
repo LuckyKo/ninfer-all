@@ -409,7 +409,8 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         (pressure_details == nullptr || pressure_details->planning_revision != resource_revision_ ||
          pressure_details->summary.prompt_tokens != assessment.frontier ||
          pressure_details->blocked_host_allocation_bytes != 0 ||
-         !physical_peak_fits(pressure_details->demand.physical_peak_additional))) {
+         !physical_peak_fits(pressure_details->demand.physical_peak_additional,
+                             pressure_details->demand.planned_released))) {
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
     }

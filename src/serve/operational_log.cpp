@@ -197,6 +197,9 @@ void append_failure_fields(std::ostringstream& out, const RequestFailure& failur
     } else {
         append_clause(out, classification_name(failure.classification));
     }
+    if (!failure.machine_message.empty()) {
+        append_clause(out, failure.machine_message);
+    }
 }
 
 } // namespace
@@ -668,6 +671,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             *cache.max_private_continuations, *cache.max_shared_prefixes,
             *cache.max_long_anchors_per_continuation,
             cache.automatic_long_anchors ? " automatic" : "");
+        if (memory.host_kv_capacity_bytes != 0) {
+            // Say which backing store the host KV arena actually uses. On a VRAM-full card WDDM
+            // clamps the pinned reservation to zero and the arena falls back to pageable system
+            // RAM: states still stash in host without competing for VRAM, but device<->host copies
+            // run at pageable speed rather than pinned DMA.
+            logger_->info("host KV | {} {}",
+                          product::format_pretty_bytes(memory.host_kv_capacity_bytes),
+                          memory.host_kv_pageable
+                              ? "pageable (pinned clamped to zero by WDDM)"
+                              : "pinned");
+        }
         if (memory.host_cache_budget_bytes != 0) {
             // Both unit costs and the count the budget bought, so an operator can check the split
             // against the RAM they granted rather than reconstruct it from the slot count.

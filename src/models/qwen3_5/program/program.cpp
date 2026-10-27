@@ -194,6 +194,12 @@ std::uint32_t PressurePlanningSession::ranked_owner_count() const {
     return impl_->ranked_owner_count();
 }
 
+std::vector<std::uint32_t> PressurePlanningSession::value_rank_order(
+    runtime::PlanningCandidateId candidate, std::uint32_t sacrifice_oldest) {
+    if (impl_ == nullptr) { return {}; }
+    return impl_->value_rank_order(candidate, sacrifice_oldest);
+}
+
 void PressurePlanningSession::set_eviction_licence(std::uint32_t oldest_licensed,
                                                    std::span<const std::uint32_t> spared_ranks) {
     if (impl_ != nullptr) { impl_->set_eviction_licence(oldest_licensed, spared_ranks); }

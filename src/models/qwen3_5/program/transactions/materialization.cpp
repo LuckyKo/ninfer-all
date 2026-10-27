@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1547,6 +1548,9 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
             const qwen3_5::detail::PressureStateDecision action = work.option.state_changes[index];
             auto& change                                        = work.state_changes[index];
             if (!pressure_state_demotes(action)) { continue; }
+            // A demote chosen with no host state store targets the disk tier: there is no
+            // device-to-host copy to prepare; the disk-spill path persists the image.
+            if (host_state_images == nullptr) { continue; }
             if (change.transfer) {
                 throw std::logic_error("pressure State transfer was prepared more than once");
             }
@@ -1607,7 +1611,10 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
             return;
         }
         if (action.kind == qwen3_5::detail::PressureKVDecisionKind::DropDeviceDuplicate) { return; }
-        if (!host_kv_extents) { throw std::logic_error("Host KV extent store is unavailable"); }
+        // A demote chosen with no host KV arena targets the disk tier: there is no device-to-host
+        // copy to prepare; the disk-spill path persists the pages. The residency checks above still
+        // hold (the pages are device-only).
+        if (host_kv_extents == nullptr) { return; }
         std::optional<HostKVExtentReservation> reserved =
             host_kv_extents->prepare(pages, change.pages);
         if (!reserved) { throw ninfer::ContextCacheExhausted("Host KV extent store cannot hold the pressure KV offload"); }
@@ -1773,6 +1780,17 @@ ProgramImpl::release_materialization_victim(MaterializationTransaction& transact
 
     out.delta.removed = owner_exclusive_resources(continuation_states[index]);
     release_continuation_slot_strict(index, disk_kv != nullptr);
+    // Diagnostic: the pressure path actually freed this catalogued owner's device state.
+    // path=PRESSURE (committed plan execution); persist=disk means the KV was written to disk
+    // before the free (a demote), none means a full eviction. Keyed by slot index; correlate
+    // with the [pressure]/[escape-hatch] planner logs by time. Raw std::cerr: concurrent
+    // request threads may interleave records; acceptable for grep tracing only.
+    std::cerr << "[evict] slot=" << index
+              << " | state_slot=" << out.delta.removed.device.state_slots
+              << " | kv_pages=" << out.delta.removed.device.main_kv_pages
+              << " | backend_kv_pages=" << out.delta.removed.device.backend_kv_pages
+              << " | path=PRESSURE"
+              << " | persist=" << (disk_kv != nullptr ? "disk" : "none") << '\n';
     if (transaction.root_waiting_for_victim && transaction.root_continuation_index == index) {
         continuation_slots[index].role      = ContinuationSlotRole::ReservedMaterialization;
         transaction.root_waiting_for_victim = false;
@@ -2018,6 +2036,32 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
                 work.mutation_published = true;
                 evict_private_result(transaction.pressure_results[position]);
             } else {
+                // A demote chosen with an empty host tier targets the disk tier: the owner's chain
+                // must be persisted before its device resources are freed. Best-effort and bounded
+                // a batch per step, exactly like the eviction spill, so decoding continues between
+                // batches and a stalled write never holds admission open.
+                if (disk_kv && (host_kv_arena == nullptr || host_state_images == nullptr)) {
+                    const SequenceState& victim = continuation_states[work.continuation_index];
+                    if (!work.disk_spill) { work.disk_spill.emplace(plan_owner_spill(victim)); }
+                    DiskOwnerSpill& spill = *work.disk_spill;
+                    bool written          = false;
+                    try {
+                        written = progress_owner_spill(victim, spill);
+                    } catch (const std::exception&) {
+                        // The tier is best effort: settle what was queued and demote regardless.
+                        disk_kv->wait_idle();
+                        written = true;
+                    }
+                    if (!written) {
+                        if (std::chrono::steady_clock::now() - spill.last_progress >
+                            std::chrono::seconds(15)) {
+                            spill.stopped = true;
+                        }
+                        out.status = runtime::ContextTransactionStatus::InProgress;
+                        return out;
+                    }
+                    work.disk_spill.reset();
+                }
                 publish_pressure_host_releases(work);
                 if (work.completed) {
                     SequenceState& victim = continuation_states[work.continuation_index];

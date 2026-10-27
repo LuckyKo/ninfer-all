@@ -104,6 +104,10 @@ struct MemorySummary {
     // Of the budget asked for an Engine's own host images, the bytes the host refused to pin at
     // startup, which host_kv_capacity_bytes no longer counts; 0 when it pinned them all.
     std::size_t host_cache_refused_bytes = 0;
+    // True when the host KV arena was allocated from pageable system RAM because WDDM clamped the
+    // pinned reservation to zero (a VRAM-full card). The layout and copies are identical; only the
+    // device<->host transfers run at pageable speed instead of pinned DMA, and no VRAM is charged.
+    bool host_kv_pageable = false;
     // Host retention-tier unit costs. Every Host StateImage slot pins image_bytes regardless of
     // the prefix depth it resumes, and Host KV pins bytes per page group, so the split of a
     // budget between the two is the depth-versus-positions trade made visible.

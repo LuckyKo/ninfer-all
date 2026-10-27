@@ -1669,7 +1669,11 @@ private:
     [[nodiscard]] ActiveExclusiveBaseline active_exclusive_baseline() const noexcept;
     void credit_active_ownership_transfers(const ActiveExclusiveBaseline& baseline) noexcept;
     [[nodiscard]] detail::PhysicalResources physical_occupancy() const noexcept;
-    [[nodiscard]] bool physical_peak_fits(detail::PhysicalResources peak) const noexcept;
+    // `released` is the physical device/host resources the candidate's pressure plan frees; they
+    // still occupy the device until the plan executes, so they are subtracted from occupancy
+    // before the fit check. Defaults to empty for candidates with no planned pressure action.
+    [[nodiscard]] bool physical_peak_fits(detail::PhysicalResources peak,
+                                          detail::PhysicalResources released = {}) const noexcept;
     [[nodiscard]] StateImageHandle
     selected_state(const SequenceState& sequence, ReusePath reuse,
                    std::optional<runtime::CheckpointRef> checkpoint) const;
@@ -2172,6 +2176,10 @@ struct PressurePlanningSessionImpl {
     // Number of owners in the recency order; bounds the escape-hatch ladder (rungs 0..R-1, then
     // terminal).
     [[nodiscard]] std::uint32_t ranked_owner_count() const;
+    // Returns the recency ranks of the tail owners ordered by descending value (most valuable
+    // first). The escape-hatch ladder uses this to try sparing the most valuable owners first.
+    [[nodiscard]] std::vector<std::uint32_t>
+    value_rank_order(runtime::PlanningCandidateId candidate, std::uint32_t sacrifice_oldest);
     // Licences incremental eviction of the `oldest_licensed` oldest ranked owners. Set once per
     // admission, from the escape-hatch ladder's smallest feasible sacrifice count (0 when the
     // identity target is feasible, i.e. nothing needs to be evicted).

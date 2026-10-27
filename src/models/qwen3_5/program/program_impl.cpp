@@ -722,6 +722,21 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
                 clamp_host_kv_reservation_bytes(reserved_bytes, free_device, minimum_stride);
         }
 #endif
+        // Choose the backing store. The pinned reservation is used whenever the clamp left room
+        // for the full requested size. Whenever WDDM reduces the reservation below the requested
+        // value -- even to a non-zero value like the 424 MB WDDM clamp -- fall back to pageable
+        // system RAM at the requested size: pageable host memory is not charged against the GPU's
+        // VRAM budget, so states can still be stashed in host RAM and ping-ponged between contexts
+        // without disk writes or re-prefill. The byte layout, page strides and every cudaMemcpy call
+        // are identical; only the device<->host copies run at pageable speed instead of pinned DMA.
+        // This branch is reached whenever the clamp reduces the size below the requested value,
+        // so a reservation that already meets the requested size is unaffected.
+        bool host_kv_pageable = false;
+        if (reserved_bytes < plan.context_cache.host_kv_capacity_bytes &&
+            plan.context_cache.host_kv_capacity_bytes >= minimum_stride) {
+            reserved_bytes   = plan.context_cache.host_kv_capacity_bytes;
+            host_kv_pageable = true;
+        }
         StartupPhaseScope host_kv_phase(
             startup_observer, StartupPhase::HostKvPin, StartupProgressUnit::Bytes,
             static_cast<std::uint64_t>(plan.context_cache.host_kv_capacity_bytes));
@@ -729,20 +744,29 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
             try {
                 host_kv_arena = std::make_unique<HostKVArena>(
                     reserved_bytes,
-                    std::span<const HostKVPageLayout>(layouts.data(), layouts.size()));
+                    std::span<const HostKVPageLayout>(layouts.data(), layouts.size()),
+                    host_kv_pageable);
             } catch (const std::exception& error) {
                 throw std::runtime_error(
                     std::string("failed to reserve the host KV cache: ") + error.what() +
-                    "\nThis is the context cache's pinned host buffer, sized by --host-kv-mib "
-                    "(default 8192) and clamped at startup to the device memory still free. On "
-                    "Windows the allocation is mapped into the GPU's address space and competes "
-                    "with the model for VRAM, so this is a full card rather than short system RAM: "
-                    "free VRAM, lower --max-context, or pass --no-prefix-reuse to disable the "
-                    "context cache entirely.");
+                    (host_kv_pageable
+                         ? "\nThis is the context cache's pageable host fallback, taken because WDDM "
+                           "clamped the pinned buffer to zero (a full card). It is sized by --host-kv-"
+                           "mib (default 8192) from ordinary system RAM, not VRAM: lower --host-kv-mib "
+                           "to fit the system RAM still available, or pass --no-prefix-reuse to disable "
+                           "the context cache entirely."
+                         : "\nThis is the context cache's pinned host buffer, sized by --host-kv-mib "
+                           "(default 8192) and clamped at startup to the device memory still free. On "
+                           "Windows the allocation is mapped into the GPU's address space and competes "
+                           "with the model for VRAM, so this is a full card rather than short system RAM: "
+                           "free VRAM, lower --max-context, or pass --no-prefix-reuse to disable the "
+                           "context cache entirely."));
             }
         } else {
-            // Nothing was pinned. Prefix reuse still works from device pages; only the host-side
-            // spill is gone. `host_kv_arena` stays null, which every user of it already handles.
+            // Nothing was reserved: the requested size is below a single KV page, so neither a
+            // pinned nor a pageable arena is meaningful. Prefix reuse still works from device
+            // pages; only the host-side spill is gone. `host_kv_arena` stays null, which every
+            // user of it already handles.
             reserved_bytes = 0;
         }
         host_kv_phase.complete(
@@ -755,6 +779,17 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
         if (extent_capacity != 0) {
             host_kv_extents = std::make_unique<HostKVExtentStore>(
                 *host_kv_arena, static_cast<std::uint32_t>(extent_capacity));
+        }
+        // An arena and its extent store must always be created together. The pressure planner
+        // offers a demote-to-host option whenever an arena exists (pinned OR pageable), and the
+        // materialization path needs the extent store to record the device->host copy; an arena
+        // without extents would drop the host-demote option, so retained KV falls back to eviction
+        // (or to the disk tier when one is open). The extent capacity
+        // above is derived from `reserved_bytes`, which the pageable fallback sets to the full
+        // requested capacity, so a pageable arena gets its extents just like a pinned one.
+        if (host_kv_arena && !host_kv_extents) {
+            throw std::logic_error(
+                "host KV arena created without its extent store: demote-to-host would be unreachable");
         }
     }
 
@@ -1311,6 +1346,7 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     if (host_kv_arena) {
         out.host_kv_capacity_bytes = host_kv_arena->capacity_bytes();
         out.host_kv_occupied_bytes = host_kv_arena->occupied_bytes();
+        out.host_kv_pageable       = host_kv_arena->is_pageable();
     }
     if (device.size() > 1) {
         // The primary device's figures are the fields above. The work arena borrows a slice of

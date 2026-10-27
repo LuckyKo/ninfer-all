@@ -419,20 +419,6 @@ public:
         }
         std::vector<Candidate> candidates;
         candidates.reserve(1U + prefix_index_.size());
-        std::optional<AdmissionCandidate> root = program.inspect_admission(
-            prompt, base, *destination, nullptr, nullptr, std::nullopt, false);
-        // Isolated feasibility does not imply that an active Program is at a materialization
-        // boundary: an unfinished StateImage fork must settle before admission can be planned.
-        if (!root) { return {.readiness = Readiness::TemporarilyBlocked}; }
-        Candidate root_candidate{.plan = std::move(*root)};
-        if (const auto graft_slot = root_candidate.plan->graft_shared_slot()) {
-            if (*graft_slot < shared_catalog_count_ &&
-                shared_catalog_[*graft_slot].state == SharedCatalogState::Catalogued &&
-                shared_catalog_[*graft_slot].handle) {
-                root_candidate.shared_source = shared_capability(*graft_slot);
-            }
-        }
-        candidates.push_back(std::move(root_candidate));
 
         if (cache_enabled_) {
             const auto session_fingerprint = [](const std::string_view view) noexcept {
@@ -635,6 +621,23 @@ public:
                     .source_key = index.key,
                 });
             }
+        }
+
+        if (candidates.empty()) {
+            std::optional<AdmissionCandidate> root = program.inspect_admission(
+                prompt, base, *destination, nullptr, nullptr, std::nullopt, false);
+            // Isolated feasibility does not imply that an active Program is at a materialization
+            // boundary: an unfinished StateImage fork must settle before admission can be planned.
+            if (!root) { return {.readiness = Readiness::TemporarilyBlocked}; }
+            Candidate root_candidate{.plan = std::move(*root)};
+            if (const auto graft_slot = root_candidate.plan->graft_shared_slot()) {
+                if (*graft_slot < shared_catalog_count_ &&
+                    shared_catalog_[*graft_slot].state == SharedCatalogState::Catalogued &&
+                    shared_catalog_[*graft_slot].handle) {
+                    root_candidate.shared_source = shared_capability(*graft_slot);
+                }
+            }
+            candidates.push_back(std::move(root_candidate));
         }
 
         std::optional<Choice> selected =

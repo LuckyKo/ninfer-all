@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <span>
@@ -566,16 +567,30 @@ ProgramImpl::guided_materialization_deficit(const ResourceCandidateState& admiss
     // Pressure acts on the candidate's complete peak, not on its already-clamped deficit.  Applying
     // a demotion directly to a zero Host deficit would otherwise manufacture Host pressure even
     // when the arena has ample slack and steer the heuristic toward unnecessary destruction.
-    const detail::PhysicalResources projected_peak = positive_resource_difference(
-        checked_resource_sum(admission.demand.physical_peak_additional, pressure.added),
-        pressure.removed);
+    // The releases a pressure plan performs free physical resources that still occupy the device
+    // until the plan executes, so the projected deficit must subtract them from occupancy -- not
+    // from the candidate's own additional demand, which is a different set of pages. Netting
+    // against demand clamps at zero and understates the headroom a DEMOTE creates, steering the
+    // planner to over-free. A demotion is still never applied to a zero Host deficit: the
+    // candidate peak keeps its full added demand and only occupancy is reduced.
+    const detail::PhysicalResources projected_peak =
+        checked_resource_sum(admission.demand.physical_peak_additional, pressure.added);
+    const detail::PhysicalResources projected_occupied =
+        positive_resource_difference(physical_occupancy(), pressure.removed);
     const detail::PhysicalResources required =
-        checked_resource_sum(physical_occupancy(), projected_peak);
+        checked_resource_sum(projected_occupied, projected_peak);
     return positive_resource_difference(required, admission_capacity());
 }
 
-bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak) const noexcept {
-    const detail::PhysicalResources occupied = physical_occupancy();
+bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak,
+                                     detail::PhysicalResources released) const noexcept {
+    // A planned pressure action (e.g. an escape-hatch DEMOTE) frees device/host resources that
+    // still live in physical_occupancy() until the plan executes. Feasibility must be judged
+    // against the POST-plan projected occupancy, so subtract the plan's releases from current
+    // occupancy before comparing against capacity. `released` is empty for candidates with no
+    // planned pressure action, preserving the previous behaviour exactly.
+    const detail::PhysicalResources occupied =
+        positive_resource_difference(physical_occupancy(), released);
     const detail::PhysicalResources limits   = admission_capacity();
     const auto fits_u32 = [](std::uint32_t used, std::uint32_t added, std::uint32_t capacity) {
         return added <= capacity && used <= capacity - added;
@@ -583,16 +598,53 @@ bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak) const noexc
     const auto fits_size = [](std::size_t used, std::size_t added, std::size_t capacity) {
         return added <= capacity && used <= capacity - added;
     };
-    return fits_u32(occupied.device.active_lanes, peak.device.active_lanes,
-                    limits.device.active_lanes) &&
-           fits_u32(occupied.device.state_slots, peak.device.state_slots,
-                    limits.device.state_slots) &&
-           fits_u32(occupied.device.main_kv_pages, peak.device.main_kv_pages,
-                    limits.device.main_kv_pages) &&
-           fits_u32(occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
-                    limits.device.backend_kv_pages) &&
-           fits_u32(occupied.host.state_slots, peak.host.state_slots, limits.host.state_slots) &&
-           fits_size(occupied.host.kv_bytes, peak.host.kv_bytes, limits.host.kv_bytes);
+    const bool fits_active_lanes =
+        fits_u32(occupied.device.active_lanes, peak.device.active_lanes,
+                 limits.device.active_lanes);
+    const bool fits_state_slots =
+        fits_u32(occupied.device.state_slots, peak.device.state_slots,
+                 limits.device.state_slots);
+    const bool fits_main_kv =
+        fits_u32(occupied.device.main_kv_pages, peak.device.main_kv_pages,
+                 limits.device.main_kv_pages);
+    const bool fits_backend_kv =
+        fits_u32(occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
+                 limits.device.backend_kv_pages);
+    const bool fits_host_state =
+        fits_u32(occupied.host.state_slots, peak.host.state_slots,
+                 limits.host.state_slots);
+    const bool fits_host_kv =
+        fits_size(occupied.host.kv_bytes, peak.host.kv_bytes, limits.host.kv_bytes);
+    const bool result = fits_active_lanes && fits_state_slots && fits_main_kv &&
+                        fits_backend_kv && fits_host_state && fits_host_kv;
+    // [peak_fit] diagnostic: physical_peak_fits is the sole admission rejector for a candidate with
+    // no planned pressure action, so a 429 attributes to whichever class here returns false. On a
+    // REJECT, print all six classes (occupied-after-releases, the candidate's peak, the admission
+    // limit, and the predicate result) so the false predicate is identifiable by grep. This is raw
+    // std::cerr for grep tracing, not structured parsing; concurrent lanes may interleave lines.
+    // Instrumented: the admission peak-fit reject path. Not instrumented: candidates that fit (no line).
+    if (!result) {
+        const auto line = [](const char* cls, std::size_t used, std::size_t added,
+                             std::size_t cap, bool ok) {
+            std::cerr << ' ' << cls << "{occ=" << used << ",peak=" << added
+                      << ",cap=" << cap << ",fits=" << (ok ? "yes" : "NO") << '}';
+        };
+        std::cerr << "[peak_fit] REJECT";
+        line("active_lanes", occupied.device.active_lanes, peak.device.active_lanes,
+             limits.device.active_lanes, fits_active_lanes);
+        line("dev_state_slots", occupied.device.state_slots, peak.device.state_slots,
+             limits.device.state_slots, fits_state_slots);
+        line("dev_main_kv", occupied.device.main_kv_pages, peak.device.main_kv_pages,
+             limits.device.main_kv_pages, fits_main_kv);
+        line("dev_backend_kv", occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
+             limits.device.backend_kv_pages, fits_backend_kv);
+        line("host_state_slots", occupied.host.state_slots, peak.host.state_slots,
+             limits.host.state_slots, fits_host_state);
+        line("host_kv_bytes", occupied.host.kv_bytes, peak.host.kv_bytes,
+             limits.host.kv_bytes, fits_host_kv);
+        std::cerr << '\n';
+    }
+    return result;
 }
 
 StateImageHandle
