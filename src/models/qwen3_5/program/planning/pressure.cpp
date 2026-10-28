@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/planning/pressure_planner.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -2275,7 +2276,7 @@ bool ProgramImpl::compose_pressure_candidate(
     // whether the joint evaluation discarded the target (nullopt) or produced a projection,
     // and the unique-object removal it computed, so a "removed=0" revalidate can be attributed
     // to either a discarded candidate or a missing removal set.
-    {
+    if (ninfer::runtime::checkpoint_trace_enabled) {
         std::uint32_t demote_options = 0;
         std::uint32_t option_effect_removed = 0;
         for (const auto& option : details.pressure_options) {
