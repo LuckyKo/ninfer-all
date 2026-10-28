@@ -1,5 +1,6 @@
 #include "models/qwen3_5/program/planning/pressure_planner.h"
 #include "models/qwen3_5/program/planning/pressure_value_ranking.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <iostream>
 
@@ -364,10 +365,12 @@ std::uint32_t PressurePlanningSessionImpl::intern_target(std::uint32_t selected_
         if (choice == 0) { continue; }
         const bool is_evict     = choice == victim_options.eviction_choice;
         const Owner& victim_owner = owners[victim_options.owner_index];
-        std::cerr << "[pressure] DECISION cand=" << selected_candidate
-                  << " root=" << (root_maximal ? 1 : 0)
-                  << " | owner=" << victim_owner.id.value
-                  << " | choice=" << (is_evict ? "EVICT" : "DEMOTE") << '\n';
+        if (ninfer::runtime::checkpoint_trace_enabled) {
+            std::cerr << "[pressure] DECISION cand=" << selected_candidate
+                      << " root=" << (root_maximal ? 1 : 0)
+                      << " | owner=" << victim_owner.id.value
+                      << " | choice=" << (is_evict ? "EVICT" : "DEMOTE") << '\n';
+        }
     }
     return index;
 }
@@ -496,7 +499,7 @@ void PressurePlanningSessionImpl::populate_options(std::uint32_t selected_candid
         // Diagnostic: the options built for this victim, so a runtime trace shows whether a
         // demote-to-host was even offered before the planner fell back to full eviction, and
         // the host arena state that gated that offer.
-        {
+        if (ninfer::runtime::checkpoint_trace_enabled) {
             const PressureDecision& evict_decision = decisions[victim.eviction_choice - 1U];
             const bool have_host                     = program->host_kv_arena != nullptr;
             std::cerr << "[pressure] owner=" << owner.id.value
@@ -693,15 +696,17 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
     // NOTE: these [pressure]/[escape-hatch]/[evict] lines use raw std::cerr; concurrent request
     // threads may interleave individual records. Acceptable for grep-based tracing, not for
     // structured parsing.
-    std::cerr << "[escape-hatch] sacrifice_oldest=" << sacrifice_oldest
-              << " | ranked_owners=" << ranked_owner_count_
-              << " | demote_kept=" << (demote_kept ? "TRUE" : "FALSE")
-              << " | spared_ranks=[";
-    for (std::size_t i = 0; i < spared_ranks.size(); ++i) {
-        if (i != 0) { std::cerr << ","; }
-        std::cerr << spared_ranks[i];
+    if (ninfer::runtime::checkpoint_trace_enabled) {
+        std::cerr << "[escape-hatch] sacrifice_oldest=" << sacrifice_oldest
+                  << " | ranked_owners=" << ranked_owner_count_
+                  << " | demote_kept=" << (demote_kept ? "TRUE" : "FALSE")
+                  << " | spared_ranks=[";
+        for (std::size_t i = 0; i < spared_ranks.size(); ++i) {
+            if (i != 0) { std::cerr << ","; }
+            std::cerr << spared_ranks[i];
+        }
+        std::cerr << "]" << '\n';
     }
-    std::cerr << "]" << '\n';
     const std::uint32_t demote_count =
         sacrifice_oldest < ranked_owner_count_ ? ranked_owner_count_ - sacrifice_oldest : 0;
     choice_scratch.clear();
@@ -726,11 +731,13 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
         const char* choice_name = choice == 0
             ? "KEEP"
             : (choice == victim.eviction_choice ? "EVICT" : "DEMOTE");
-        std::cerr << "[escape-hatch] owner=" << victim_owner.id.value
-                  << " | rank=" << rank
-                  << " | in_tail=" << (in_tail ? "YES" : "NO")
-                  << " | spared=" << (spared ? "YES" : "NO")
-                  << " | choice=" << choice_name << '\n';
+        if (ninfer::runtime::checkpoint_trace_enabled) {
+            std::cerr << "[escape-hatch] owner=" << victim_owner.id.value
+                      << " | rank=" << rank
+                      << " | in_tail=" << (in_tail ? "YES" : "NO")
+                      << " | spared=" << (spared ? "YES" : "NO")
+                      << " | choice=" << choice_name << '\n';
+        }
     }
     // This is a rung of the root escape-hatch fallback, so it carries the same "maximal
     // fallback" diagnostic marking as `root_maximal_target`.
