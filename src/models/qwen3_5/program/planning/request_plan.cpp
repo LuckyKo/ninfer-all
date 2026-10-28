@@ -1514,21 +1514,24 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
     detail::PhysicalResources physical_peak_additional =
         positive_difference(reservation_added, early_source_release);
     detail::PhysicalResources reservation_credit{.device = conversions};
+    // This block is reachable only for a consumed staged fork (the Retain branch returns
+    // earlier). The released source tail is Host-resident and never occupied a Device page,
+    // while the fork's COW destination ADDS a Device page inside the same window, so the
+    // Device peak does not drop: the removed page must not be netted out of the peak claim,
+    // and there is no Device reservation release to credit.
     if (plan->text_retained_tail_release) {
         physical_peak_additional.device.main_kv_pages =
             stage_peak(exclusive_additional.main_kv_pages +
                        shared_replica_additions.device.main_kv_pages,
-                       retained_tail_removed.device.main_kv_pages,
+                       0U,
                        retained_tail_preparation_peak.device.main_kv_pages);
-        reservation_credit.device.main_kv_pages += retained_tail_removed.device.main_kv_pages;
     }
     if (plan->backend_retained_tail_release) {
         physical_peak_additional.device.backend_kv_pages =
             stage_peak(exclusive_additional.backend_kv_pages +
                        shared_replica_additions.device.backend_kv_pages,
-                       retained_tail_removed.device.backend_kv_pages,
+                       0U,
                        retained_tail_preparation_peak.device.backend_kv_pages);
-        reservation_credit.device.backend_kv_pages += retained_tail_removed.device.backend_kv_pages;
     }
     plan->demand = detail::PhysicalDemand{
         .active_entitlement       = active_resources,
