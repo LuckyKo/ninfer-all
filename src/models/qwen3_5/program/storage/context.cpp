@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "core/device_launch.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <algorithm>
 #include <array>
@@ -618,12 +619,11 @@ bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak,
     const bool result = fits_active_lanes && fits_state_slots && fits_main_kv &&
                         fits_backend_kv && fits_host_state && fits_host_kv;
     // [peak_fit] diagnostic: physical_peak_fits is the sole admission rejector for a candidate with
-    // no planned pressure action, so a 429 attributes to whichever class here returns false. On a
-    // REJECT, print all six classes (occupied-after-releases, the candidate's peak, the admission
-    // limit, and the predicate result) so the false predicate is identifiable by grep. This is raw
-    // std::cerr for grep tracing, not structured parsing; concurrent lanes may interleave lines.
-    // Instrumented: the admission peak-fit reject path. Not instrumented: candidates that fit (no line).
-    if (!result) {
+    // no planned pressure action, so a 429 attributes to whichever class below returns false. On a
+    // REJECT it prints all six classes (occupied-after-releases, the candidate's peak, the admission
+    // limit, and the predicate result) via raw std::cerr for grep tracing. Gated by
+    // --checkpoint-trace (off by default) so clean runs stay quiet.
+    if (ninfer::runtime::checkpoint_trace_enabled && !result) {
         const auto line = [](const char* cls, std::size_t used, std::size_t added,
                              std::size_t cap, bool ok) {
             std::cerr << ' ' << cls << "{occ=" << used << ",peak=" << added

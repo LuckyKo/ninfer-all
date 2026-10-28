@@ -5,6 +5,7 @@
 #include "core/host_kv_arena.h"
 #include "core/snapshot_checksum.h"
 #include "models/load_options.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <cuda_runtime_api.h>
 
@@ -953,9 +954,11 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
         // shows whether the victim freed exclusive device pages (useful) or was a fallback.
         // This trace targets capacity-pressure evictions only; normal request-completion releases
         // (commit.cpp) and transaction/restore rollbacks are intentionally not instrumented.
-        std::cerr << "[evict] slot=" << *victim
-                  << " | reason=" << (useful ? "useful" : "fallback")
-                  << " | path=RESTORE" << '\n';
+        if (ninfer::runtime::checkpoint_trace_enabled) {
+            std::cerr << "[evict] slot=" << *victim
+                      << " | reason=" << (useful ? "useful" : "fallback")
+                      << " | path=RESTORE" << '\n';
+        }
     }
     if (!kv_fits()) {
         throw std::invalid_argument(

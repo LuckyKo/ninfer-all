@@ -40,4 +40,10 @@ inline void publish_diagnostic(const DiagnosticObserver& observer, DiagnosticLev
     } catch (...) {}
 }
 
+// Debug gate for the raw-stderr checkpoint/pressure tracing ([pressure] / [escape-hatch] /
+// [evict] / [eval_pressure] / [peak_fit]). OFF by default so clean runs stay quiet; set with
+// --checkpoint-trace to re-enable the full trace (e.g. diagnosing a 429) without a rebuild. A
+// plain bool load on the hot path; only ever set once at startup, before any request is served.
+inline bool checkpoint_trace_enabled = false;
+
 } // namespace ninfer::runtime

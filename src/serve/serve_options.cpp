@@ -11,6 +11,7 @@
 #include "product/rope_yarn_options.h"
 #include "product/tensor_split_options.h"
 #include "product/speculative_options.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <nlohmann/json.hpp>
 
@@ -435,6 +436,10 @@ std::string serve_usage_text(const char* argv0) {
            "                                a retained conversation, when no checkpoint lies\n"
            "                                near that depth, so the next request diverging\n"
            "                                there resumes from it (off)\n"
+           "  --checkpoint-trace            print the raw-stderr checkpoint/pressure\n"
+           "                                diagnostics ([pressure]/[escape-hatch]/[evict]/\n"
+           "                                [eval_pressure]/[peak_fit]) to stderr when\n"
+           "                                diagnosing a 429 (off)\n"
            "  --no-endpoint-anchors         do not keep the endpoint a request resumes and\n"
            "                                extends as a long anchor; a later request that\n"
            "                                diverges there (another reply, an edited last\n"
@@ -1277,6 +1282,10 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
                 options.context_cache.branch_anchors = on;
                 if (on) { legacy_cache_flag = "--branch-anchors"; }
             })) {
+            continue;
+        }
+        if (arg == "--checkpoint-trace") {
+            ninfer::runtime::checkpoint_trace_enabled = true;
             continue;
         }
         if (product::switch_option(arg, "endpoint-anchors", [&](bool on) {

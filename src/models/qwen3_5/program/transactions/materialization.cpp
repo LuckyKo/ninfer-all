@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <algorithm>
 #include <array>
@@ -1785,12 +1786,14 @@ ProgramImpl::release_materialization_victim(MaterializationTransaction& transact
     // before the free (a demote), none means a full eviction. Keyed by slot index; correlate
     // with the [pressure]/[escape-hatch] planner logs by time. Raw std::cerr: concurrent
     // request threads may interleave records; acceptable for grep tracing only.
-    std::cerr << "[evict] slot=" << index
-              << " | state_slot=" << out.delta.removed.device.state_slots
-              << " | kv_pages=" << out.delta.removed.device.main_kv_pages
-              << " | backend_kv_pages=" << out.delta.removed.device.backend_kv_pages
-              << " | path=PRESSURE"
-              << " | persist=" << (disk_kv != nullptr ? "disk" : "none") << '\n';
+    if (ninfer::runtime::checkpoint_trace_enabled) {
+        std::cerr << "[evict] slot=" << index
+                  << " | state_slot=" << out.delta.removed.device.state_slots
+                  << " | kv_pages=" << out.delta.removed.device.main_kv_pages
+                  << " | backend_kv_pages=" << out.delta.removed.device.backend_kv_pages
+                  << " | path=PRESSURE"
+                  << " | persist=" << (disk_kv != nullptr ? "disk" : "none") << '\n';
+    }
     if (transaction.root_waiting_for_victim && transaction.root_continuation_index == index) {
         continuation_slots[index].role      = ContinuationSlotRole::ReservedMaterialization;
         transaction.root_waiting_for_victim = false;
