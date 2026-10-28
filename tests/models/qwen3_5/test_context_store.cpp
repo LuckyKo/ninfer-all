@@ -641,10 +641,73 @@ void test_kv_store(ninfer::DeviceContext& device) {
 
     addresses.deactivate(*staged_destination);
     expect(addresses.release(*staged_destination) && addresses.release(*retained) &&
-               addresses.release(*filler) &&
-               extents.release_unreferenced() == host_layout.page_stride && pages.occupied() == 0 &&
-               physical_pages.allocated_pages() == 0 && physical_pages.reserved_pages() == 0,
-           "staged retained fork closes Device and Host ownership without leaks");
+                addresses.release(*filler) &&
+                extents.release_unreferenced() == host_layout.page_stride && pages.occupied() == 0 &&
+                physical_pages.allocated_pages() == 0 && physical_pages.reserved_pages() == 0,
+            "staged retained fork closes Device and Host ownership without leaks");
+
+    // CONSUMED variant of the staged fork: same one-page-over-capacity shape, but the source
+    // is consumed -- its suffix is truncated at the reuse frontier, its prefix transfers to
+    // the destination, and it is released. Mirrors the consumed materialization ordering
+    // (truncate -> checkpoint -> fork). Covers the store-side consumed staged-fork contract
+    // only; pricing and pressure are not exercised by this fixture.
+    const auto consumed_filler = addresses.create_active(4, 0, {});
+    expect(consumed_filler.has_value(), "consumed staged-fork filler allocation");
+    addresses.ensure_mapped_to_tokens(*consumed_filler, 193, device.stream);
+    addresses.commit_frontier(*consumed_filler, 193);
+    addresses.set_checkpoint_requirement(*consumed_filler, 193);
+    addresses.deactivate(*consumed_filler);
+
+    const auto consumed_source = addresses.create_active(4, 0, {});
+    expect(consumed_source.has_value(), "consumed staged-fork source allocation");
+    addresses.ensure_mapped_to_tokens(*consumed_source, 65, device.stream);
+    addresses.commit_frontier(*consumed_source, 65);
+    // A consumed source is inactive before its prefix is truncated. This mirrors the production
+    // ordering (the reused sequence is unbound/deactivated first, then truncate_inactive_prefix
+    // releases the suffix beyond the reuse frontier) and the sibling retained fixture above.
+    // Truncating an ACTIVE address's prefix is invalid by contract: can_truncate_inactive_prefix
+    // requires !address.active, and the pages beyond the frontier are only releasable once the
+    // address drops its own active reference to them.
+    addresses.deactivate(*consumed_source);
+    expect(addresses.can_truncate_inactive_prefix(*consumed_source, 65),
+           "consumed source suffix is releasable at the reuse frontier");
+    addresses.truncate_inactive_prefix(*consumed_source, 65);
+    addresses.set_checkpoint_requirement(*consumed_source, 65);
+    const auto consumed_destination = addresses.create_inactive();
+    expect(consumed_destination.has_value(), "consumed staged-fork destination allocation");
+    expect(physical_pages.allocated_pages() == 6 && physical_pages.available_pages() == 2,
+           "consumed staged-fork fixture leaves only the transient tail headroom");
+
+    auto consumed =
+        addresses.prepare_prefix_fork(*consumed_source, *consumed_destination, 65, 4, 1, true);
+    const auto consumed_tail = addresses.prefix_fork_tail_logical_source(consumed);
+    physical_pages.copy_page(addresses.prefix_fork_tail_source(consumed),
+                             addresses.prefix_fork_tail_destination(consumed),
+                             device.transfer_stream);
+    const std::array consumed_tail_membership{consumed_tail};
+    auto consumed_tail_backup = extents.prepare(pages, consumed_tail_membership);
+    expect(consumed_tail_backup.has_value(), "consumed tail Host backup reservation");
+    const auto consumed_tail_sources = extents.device_sources(*consumed_tail_backup);
+    physical_pages.copy_to_host(consumed_tail_sources, extents.writable_view(*consumed_tail_backup),
+                                device.transfer_stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    (void)extents.publish(std::move(*consumed_tail_backup));
+    addresses.settle_prefix_fork_tail_source(consumed);
+    expect(pages.drop_device_replica(consumed_tail),
+           "consumed tail Device replica releases after both copies complete");
+    addresses.complete_prefix_fork_after_tail_release(consumed);
+    addresses.commit_prefix_fork(std::move(consumed), device.stream);
+    expect(!pages.device_resident(consumed_tail) && pages.host_resident(consumed_tail) &&
+               addresses.entitlement(*consumed_destination) == 4 &&
+               physical_pages.allocated_pages() == 6 && physical_pages.reserved_pages() == 2,
+           "consumed staged fork grows the destination window to its entitlement without exceeding capacity");
+
+    addresses.deactivate(*consumed_destination);
+    expect(addresses.release(*consumed_destination) && addresses.release(*consumed_source) &&
+                addresses.release(*consumed_filler) &&
+                extents.release_unreferenced() == host_layout.page_stride && pages.occupied() == 0 &&
+                physical_pages.allocated_pages() == 0 && physical_pages.reserved_pages() == 0,
+           "consumed staged fork closes transferred and released ownership without leaks");
 }
 
 void test_pageable_host_kv_demote(ninfer::DeviceContext& device) {
