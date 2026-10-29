@@ -755,6 +755,9 @@ public:
         ++admission_inspections;
         if (!admission_boundary_ready) { return std::nullopt; }
         if (source != nullptr) {
+            if (!valid_continuation(*source)) {
+                throw std::logic_error("admission source continuation is stale");
+            }
             inspected_private_sources.push_back(source->id);
             if (source->content_key != prompt.content_key || !checkpoint) { return std::nullopt; }
             if (refuse_endpoint_admission && checkpoint->kind == CheckpointKind::SessionEndpoint) {
@@ -762,6 +765,9 @@ public:
             }
         }
         if (shared_source != nullptr) {
+            if (!valid_shared_prefix(*shared_source)) {
+                throw std::logic_error("admission shared-prefix source is stale");
+            }
             inspected_shared_sources.push_back(shared_source->id);
             const bool shared_matches = shared_source->content_key == prompt.content_key ||
                                         (prompt.prefix_key != 0 &&
@@ -4283,6 +4289,105 @@ void test_capture_planning_skips_a_shared_prefix_the_program_no_longer_accepts()
             "capture planning stopped pricing valid shared prefixes");
 }
 
+// Admission-path discriminator for the candidate-generation guard (resource_manager.h:530).
+// The reserve-path tests never reach the admission candidate loop, so removing that guard was
+// previously undetectable. The fake's inspect_admission now mirrors production
+// (planning/pressure.cpp:373): a non-null private source the Program no longer accepts throws
+// "admission source continuation is stale". With the guard present the stale owner is never
+// handed to inspect_admission, so it never appears in the inspection recorder.
+void test_admission_skips_a_catalogued_owner_the_program_no_longer_accepts() {
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+
+    // Two catalogued private residents. Both still look catalogued to the manager; only the
+    // Program knows that 41's slot was activated/recycled since it was catalogued.
+    const ActiveRequest stale = start_active(manager, program, 41, make_base(41), 1);
+    (void)finish_active(manager, program, stale);
+    const ActiveRequest live = start_active(manager, program, 42, make_base(42), 2);
+    (void)finish_active(manager, program, live);
+
+    program.invalid_continuation_ids.push_back(stale.sequence.id);
+
+    // Scope the recorder to the two discriminating inspects. start_active inspects its own
+    // prompt while every owner is still valid -- identical before and after the fix, so not a
+    // discriminator. What matters is whether the candidate loop hands the now-stale owner to
+    // inspect_admission.
+    program.inspected_private_sources.clear();
+
+    // Pre-fix: the candidate loop passed owner 41's handle to inspect_admission and the fake
+    // threw the Program's "admission source continuation is stale" logic_error, which run_test
+    // reports as a failure. Post-fix: the guard skips 41 (no throw) while 42 is still inspected.
+    (void)manager.inspect(program, FakePreparedPrompt{41}, make_base(41), 3);
+    (void)manager.inspect(program, FakePreparedPrompt{42}, make_base(42), 4);
+
+    const auto& inspected = program.inspected_private_sources;
+    require(std::find(inspected.begin(), inspected.end(), stale.sequence.id) == inspected.end(),
+            "admission inspected a continuation the Program does not accept");
+    require(std::find(inspected.begin(), inspected.end(), live.sequence.id) != inspected.end(),
+            "admission stopped inspecting valid owners");
+}
+
+// Shared-path twin of the admission discriminator above, for the shared-prefix candidate
+// guard (resource_manager.h:622). The fake's inspect_admission now mirrors production
+// (planning/pressure.cpp:380): a non-null shared source the Program no longer accepts throws
+// "admission shared-prefix source is stale". The inspection recorder is written before any
+// content match, so it witnesses whether the candidate loop handed the shared owner over at
+// all -- exactly what the guard gates.
+void test_admission_skips_a_shared_prefix_the_program_no_longer_accepts() {
+    FakeManager manager = make_manager(1, 4, 2);
+    FakeProgram program;
+
+    // Publish two shared owners. The fake assigns shared handle ids from a counter, so these
+    // become ids 1 and 2, with shortlist keys {content, frontier}.
+    const auto publish_shared = [&](std::uint32_t content, std::uint32_t frontier,
+                                    std::uint64_t publication_order) {
+        FakeRequestBasePlan base = make_base(content);
+        base.cache.opportunities.push_back(FakeContextCache::Opportunity{
+            .kind     = ninfer::PromptCacheMarkerKind::SharedStablePrefix,
+            .evidence = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .frontier = frontier,
+        });
+        const ActiveRequest req = start_active(manager, program, content, base, publication_order);
+        program.capture_assessment = FakeCaptureAssessment{
+            .shortlist_key          = FakeShortlistKey{.digest = content, .frontier = frontier},
+            .shared_evidence        = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .protected_rebuild_work = PrefillWork{.tokens = frontier},
+            .publishes_shared       = true,
+            .physically_feasible    = true,
+        };
+        require(manager.reserve_active_capture(program, req.lane, FakeCaptureOffer{.id = content}, 0, {})
+                    == FakeManager::ActiveCaptureReserveResult::Reserved,
+                "shared fixture did not reserve its publication");
+        auto progress      = manager.progress_context_transaction(program, {});
+        const auto outcome = std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress));
+        require(outcome.status == ContextTransactionStatus::Published,
+                "shared fixture did not publish its prefix");
+        program.capture_assessment = FakeCaptureAssessment{};
+        (void)finish_active(manager, program, req);
+    };
+    publish_shared(51, 32, 1);   // shared owner id 1 -> marked stale below
+    publish_shared(52, 33, 2);   // shared owner id 2 -> control, stays valid
+
+    program.invalid_shared_prefix_ids.push_back(1);
+
+    // Scope the recorder to the two discriminating inspects (the publish fixture inspected
+    // while every owner was valid -- identical before and after the fix).
+    program.inspected_shared_sources.clear();
+
+    // A base whose shortlist digest matches a shared entry's key reaches the shared candidate
+    // branch. Pre-fix: the loop handed owner 1 to inspect_admission and the fake threw the
+    // Program's "admission shared-prefix source is stale" logic_error. Post-fix: the guard
+    // skips 1 (no throw) while 2 is still handed over.
+    (void)manager.inspect(program, FakePreparedPrompt{51}, make_base(51), 3);
+    (void)manager.inspect(program, FakePreparedPrompt{52}, make_base(52), 4);
+
+    const auto& inspected = program.inspected_shared_sources;
+    require(std::find(inspected.begin(), inspected.end(), 1) == inspected.end(),
+            "admission inspected a shared prefix the Program does not accept");
+    require(std::find(inspected.begin(), inspected.end(), 2) != inspected.end(),
+            "admission stopped inspecting valid shared prefixes");
+}
+
 // A shared publication that is physically infeasible has to be able to look for something to
 // reclaim.  Victim enumeration used to be gated on pressure_evidence alone -- evidence that says
 // whether DISPLACING a shared slot is warranted, which is a different question from whether a
@@ -5870,6 +5975,10 @@ int main() {
              test_capture_planning_skips_a_catalogued_owner_the_program_no_longer_accepts);
     run_test("capture planning skips a shared prefix the program no longer accepts",
              test_capture_planning_skips_a_shared_prefix_the_program_no_longer_accepts);
+    run_test("admission skips an owner the program no longer accepts",
+             test_admission_skips_a_catalogued_owner_the_program_no_longer_accepts);
+    run_test("admission skips a shared prefix the program no longer accepts",
+             test_admission_skips_a_shared_prefix_the_program_no_longer_accepts);
     run_test("shared boundaries beyond the subset search",
              test_more_shared_boundaries_than_the_subset_search_still_plan);
     run_test("shared candidate narrowing ranks reuse domains",
