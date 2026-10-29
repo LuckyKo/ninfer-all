@@ -4388,6 +4388,88 @@ void test_admission_skips_a_shared_prefix_the_program_no_longer_accepts() {
             "admission stopped inspecting valid shared prefixes");
 }
 
+// Materialization-path discriminator. Its NET-NEW coverage is the build_pressure_inputs
+// guard pair (private resource_manager.h:2895, shared :2959): plan_materialization hands
+// its pressure provider to the planner, which -- under forced pressure -- prices every
+// catalogued owner through checkpoint_recovery_work. The same inspect also drives
+// final_schedule -> select_materialization_shared_captures, so it exercises the append_existing
+// pair (:2691/:2712) too, but those are already witnessed by the capture-planning/admission
+// tests; this test's unique contribution is the build_pressure_inputs pair. The fake mirrors
+// production (checkpoint_recovery.cpp:777) and throws "checkpoint recovery owner is stale" /
+// "shared checkpoint recovery owner is stale" on a handle the Program rejects. NOTE: the
+// per-guard throw is the true reachability witness, NOT the control-present assertion --
+// priced_*_ids is a shared recorder written by every pricing caller, so only reverting a
+// specific guard and seeing the real string proves that guard's loop was actually reached.
+void test_materialization_skips_a_catalogued_owner_the_program_no_longer_accepts() {
+    FakeManager manager = make_manager(1, 4, 2);
+    FakeProgram program;
+
+    // Two private owners: `live` stays valid, `stale` is marked rejected below.
+    const ActiveRequest live = start_active(manager, program, 41, make_base(41), 1);
+    (void)finish_active(manager, program, live);
+    const ActiveRequest stale = start_active(manager, program, 42, make_base(42), 2);
+    (void)finish_active(manager, program, stale);
+
+    // Two shared owners. The fake assigns shared handle ids from a counter, so these become
+    // ids 1 and 2.
+    const auto publish_shared = [&](std::uint32_t content, std::uint32_t frontier,
+                                    std::uint64_t publication_order) {
+        FakeRequestBasePlan base = make_base(content);
+        base.cache.opportunities.push_back(FakeContextCache::Opportunity{
+            .kind     = ninfer::PromptCacheMarkerKind::SharedStablePrefix,
+            .evidence = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .frontier = frontier,
+        });
+        const ActiveRequest req = start_active(manager, program, content, base, publication_order);
+        program.capture_assessment = FakeCaptureAssessment{
+            .shortlist_key          = FakeShortlistKey{.digest = content, .frontier = frontier},
+            .shared_evidence        = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .protected_rebuild_work = PrefillWork{.tokens = frontier},
+            .publishes_shared       = true,
+            .physically_feasible    = true,
+        };
+        require(manager.reserve_active_capture(program, req.lane, FakeCaptureOffer{.id = content}, 0, {})
+                    == FakeManager::ActiveCaptureReserveResult::Reserved,
+                "shared fixture did not reserve its publication");
+        auto progress      = manager.progress_context_transaction(program, {});
+        const auto outcome = std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress));
+        require(outcome.status == ContextTransactionStatus::Published,
+                "shared fixture did not publish its prefix");
+        program.capture_assessment = FakeCaptureAssessment{};
+        (void)finish_active(manager, program, req);
+    };
+    publish_shared(51, 32, 3);   // shared owner id 1 -> marked stale below
+    publish_shared(52, 33, 4);   // shared owner id 2 -> control, stays valid
+
+    program.invalid_continuation_ids.push_back(stale.sequence.id);
+    program.invalid_shared_prefix_ids.push_back(1);
+
+    // Force the planner to build pressure inputs: the materialization path then prices every
+    // catalogued owner. Pre-fix it handed the stale private owner (and the stale shared owner)
+    // to checkpoint_recovery_work and the fake threw the Program's real strings.
+    program.required_pressure_actions = 1;
+
+    // Scope the recorders to the discriminating inspect (setup priced valid owners identically
+    // before and after the fix).
+    program.priced_continuation_ids.clear();
+    program.priced_shared_ids.clear();
+
+    (void)manager.inspect(program, FakePreparedPrompt{43}, make_base(43), 5);
+
+    const auto& priced_private = program.priced_continuation_ids;
+    require(std::find(priced_private.begin(), priced_private.end(), stale.sequence.id)
+                == priced_private.end(),
+            "materialization priced a continuation the Program does not accept");
+    require(std::find(priced_private.begin(), priced_private.end(), live.sequence.id)
+                != priced_private.end(),
+            "materialization stopped pricing valid continuations");
+    const auto& priced_shared = program.priced_shared_ids;
+    require(std::find(priced_shared.begin(), priced_shared.end(), 1) == priced_shared.end(),
+            "materialization priced a shared prefix the Program does not accept");
+    require(std::find(priced_shared.begin(), priced_shared.end(), 2) != priced_shared.end(),
+            "materialization stopped pricing valid shared prefixes");
+}
+
 // A shared publication that is physically infeasible has to be able to look for something to
 // reclaim.  Victim enumeration used to be gated on pressure_evidence alone -- evidence that says
 // whether DISPLACING a shared slot is warranted, which is a different question from whether a
@@ -5979,6 +6061,8 @@ int main() {
              test_admission_skips_a_catalogued_owner_the_program_no_longer_accepts);
     run_test("admission skips a shared prefix the program no longer accepts",
              test_admission_skips_a_shared_prefix_the_program_no_longer_accepts);
+    run_test("materialization skips an owner the program no longer accepts",
+             test_materialization_skips_a_catalogued_owner_the_program_no_longer_accepts);
     run_test("shared boundaries beyond the subset search",
              test_more_shared_boundaries_than_the_subset_search_still_plan);
     run_test("shared candidate narrowing ranks reuse domains",
