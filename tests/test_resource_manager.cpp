@@ -5575,6 +5575,66 @@ void test_value_weights_rank_private_victims_by_rebuild_cost() {
     }
 }
 
+void test_idle_retained_owner_is_reclaimed_before_admission_is_refused() {
+    // Discriminator for Option B: with a matching continuation candidate present (prefix match
+    // generates a continuation), pre-fix the `if (candidates.empty())` gate prevented the root
+    // from being appended, so the escape-hatch backstop was never assessed. Post-fix, the root
+    // IS appended and the planner uses it to evict the idle owner and admit.
+    //
+    // Scenario: required_pressure_actions=1. The continuation retains the matched owner's pages
+    // (0 units freed → infeasible). The root re-prefills everything and evicts the idle owner
+    // (1 unit freed → feasible). Pre-fix: root not appended → NoFeasiblePlacement. Post-fix:
+    // root appended → admission succeeds.
+    FakeManager manager = make_manager(1, 1);
+    FakeProgram program;
+
+    // Seed an idle catalog owner that the new prompt will match (creates a continuation).
+    const ActiveRequest seed = start_active(
+        manager, program, 9, make_base(9, FakeCacheSessionKey{1}, RetentionClass::LiveSession), 1);
+    (void)finish_active(manager, program, seed);
+    require(manager.catalog_state(0) == FakeManager::CatalogState::Catalogued,
+            "seed owner was not catalogued after terminal finish");
+
+    // Match the prompt to the cataloged owner → a continuation candidate is generated.
+    program.matched_tokens[seed.sequence.id] = 16;
+    program.required_pressure_actions = 1;
+
+    // Post-fix: root candidate appended → escape hatch uses root → evicts idle owner → admits.
+    // Pre-fix: root NOT appended (candidates non-empty) → only continuation → infeasible → 429.
+    auto admitted = manager.inspect(program, FakePreparedPrompt{9}, make_base(9), 2);
+    require(admitted.readiness == Readiness::Ready || admitted.readiness == Readiness::NeedsTransfer,
+            "idle catalog owner was not reclaimed before admission was refused "
+            "(Option B root candidate not appended when continuation exists)");
+    require(admitted.choice.has_value(),
+            "admission after reclaim produced no choice");
+
+    // Part B: No evictable owner at all → block_reason must be NoReclaimableOwner.
+    // Empty manager (no cataloged owners, no active owners): the planner has nothing to evict.
+    FakeManager manager3 = make_manager(1, 1);
+    FakeProgram program3;
+    program3.required_pressure_actions = 1;
+    auto no_owner = manager3.inspect(program3, FakePreparedPrompt{77}, make_base(77), 2);
+    require(no_owner.readiness == Readiness::TemporarilyBlocked && !no_owner.choice,
+            "empty manager should refuse admission when pressure actions are required");
+    require(no_owner.block_reason == FakeManager::BlockReason::NoReclaimableOwner,
+            "genuine capacity floor (no evictable owner) must report NoReclaimableOwner");
+
+    // Part C: Evictable owner present but planner still cannot make it feasible
+    // (required_pressure_actions too high for any single owner).
+    FakeManager manager4 = make_manager(1, 1);
+    FakeProgram program4;
+    const ActiveRequest seed4 = start_active(
+        manager4, program4, 9, make_base(9, FakeCacheSessionKey{1}, RetentionClass::LiveSession), 1);
+    (void)finish_active(manager4, program4, seed4);
+    // Set pressure so high that even evicting the one owner isn't enough.
+    program4.required_pressure_actions = 999;
+    auto still_blocked = manager4.inspect(program4, FakePreparedPrompt{77}, make_base(77), 2);
+    require(still_blocked.readiness == Readiness::TemporarilyBlocked && !still_blocked.choice,
+            "over-demanded pressure should still refuse admission");
+    require(still_blocked.block_reason == FakeManager::BlockReason::NoFeasiblePlacement,
+            "evictable owner exists but planner proved no placement → NoFeasiblePlacement");
+}
+
 int main() {
     TimerResolution timer_resolution;
     run_test("state transfer payload statistics", test_state_transfer_statistics_use_payload_bytes);
@@ -5729,6 +5789,8 @@ int main() {
              test_escape_hatch_clears_all_when_nothing_fits);
     run_test("escape hatch ladder fits the committed target budget",
              test_preserved_prefix_ladder_targets_fit_the_committed_target_budget);
+    run_test("idle retained owner is reclaimed before admission is refused",
+             test_idle_retained_owner_is_reclaimed_before_admission_is_refused);
     if (failures != 0) { return 1; }
     std::cout << "ok\n";
     return 0;

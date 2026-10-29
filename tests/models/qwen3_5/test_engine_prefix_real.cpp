@@ -4728,6 +4728,73 @@ int exercise_review_anchor_spacing(const char* artifact) {
     return 0;
 }
 
+// BUG_0016 regression: two sequential requests on one lane where the first requests
+// max_tokens = context - prompt (the whole remaining KV pool) and completes; the second
+// is submitted immediately. Expect admission via eviction/root fallback, not the idle 429.
+int exercise_idle_checkpoint_reclaim(const char* artifact) {
+    std::cout << "idle-checkpoint-reclaim: two sequential full-context requests on one lane\n";
+    ninfer::EngineOptions options;
+    options.artifact_path                    = artifact;
+    options.max_context                      = 512;
+    options.kv_capacity                      = ninfer::KvCapacityPolicy::explicit_capacity(512);
+    options.prefill_chunk                    = 256;
+    options.speculative.backend              = ninfer::SpeculativeBackend::Mtp;
+    options.speculative.draft_tokens         = 3;
+    options.speculative.proposal_head        = ninfer::ProposalHead::Optimized;
+    options.max_concurrency                  = 1;
+    options.max_pending_requests             = 1;
+    options.context_cache.device_state_slots = 4;
+    options.context_cache.recency_eviction   = true;
+    options.context_cache.thorough_admission_search = true;
+    ninfer::Engine engine(std::move(options));
+
+    auto make_request = [](std::uint32_t outputs) {
+        ninfer::RequestOptions request;
+        request.execution.requested_output_tokens = outputs;
+        request.execution.sampling.temperature    = 0.0F;
+        request.execution.allow_prefix_reuse      = true;
+        request.stop.include_model_defaults       = false;
+        return request;
+    };
+
+    // First request: a short prompt with max_tokens filling the KV pool.
+    auto make_prompt = [](const char* text, const char* session_key) {
+        ninfer::ChatMessage message;
+        message.role = ninfer::ChatRole::User;
+        message.parts.push_back(ninfer::MessagePart{
+            .kind = ninfer::MessagePartKind::Text, .text = text, .media = {}});
+        ninfer::PromptInput input;
+        input.messages.push_back(std::move(message));
+        input.options.enable_thinking   = false;
+        input.context_cache.session_key = session_key;
+        input.context_cache.retention   = ninfer::CacheRetentionHint::LiveSession;
+        return input;
+    };
+
+    auto result1 = engine.generate(
+        engine.prepare(make_prompt("Say hello in one word.", "idle-reclaim-first")),
+        make_request(511));
+    if (result1.generated_token_ids.empty()) {
+        std::cerr << "idle-checkpoint-reclaim: first request produced no tokens\n";
+        return 1;
+    }
+    std::cout << "idle-checkpoint-reclaim: first request completed ("
+              << result1.generated_token_ids.size() << " tokens)\n";
+
+    // Second request: submitted immediately. Its retained checkpoint from the first request
+    // still owns KV pages. The engine must evict/reclaim and admit (not return the idle 429).
+    auto result2 = engine.generate(
+        engine.prepare(make_prompt("Say goodbye in one word.", "idle-reclaim-second")),
+        make_request(511));
+    if (result2.generated_token_ids.empty()) {
+        std::cerr << "idle-checkpoint-reclaim: second request was not admitted "
+                     "(BUG_0016: idle Engine found no placement)\n";
+        return 1;
+    }
+    std::cout << "idle-checkpoint-reclaim: OK -- second request admitted after reclaim\n";
+    return 0;
+}
+
 int run() {
     const char* artifact = std::getenv("NINFER_TEST_ARTIFACT");
     if (!artifact || !*artifact) {
@@ -4822,6 +4889,8 @@ int run() {
             result = exercise_slot_persistence(artifact);
         } else if (scenario == "worker-failure-recovery") {
             result = exercise_worker_failure_recovery(artifact);
+        } else if (scenario == "idle-checkpoint-reclaim") {
+            result = exercise_idle_checkpoint_reclaim(artifact);
         } else {
             throw std::invalid_argument("unknown prefix integration scenario");
         }

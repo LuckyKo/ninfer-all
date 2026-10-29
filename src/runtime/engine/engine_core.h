@@ -3102,14 +3102,57 @@ private:
             const ActiveAdmissionSet active =
                 scheduler_.active_admission_set(slots_, max_concurrency_);
             if (active.size == 0) {
-                // No active lane will release anything, so the head cannot wait its way in. Fail
-                // only this request: a throw would stop the worker and refuse every later request.
+                // No active lane will release anything. If the planner proved no feasible
+                // placement (as opposed to a genuine capacity floor or an unsettled fork),
+                // one forced re-inspection with a thorough allowance gives the planner the
+                // full budget to adopt a maximal fallback (root candidate / evict-all).
+                if (head_inspection->block_reason ==
+                    ResourceManagement::BlockReason::NoFeasiblePlacement) {
+                    const PlanningAllowance thorough = PlanningAllowance::boundary(
+                        other_runnable, planning_now_ns(), true);
+                    std::optional<ResourceInspection> retry;
+                    try { retry.emplace(inspect_admission(head, thorough)); }
+                    catch (...) {
+                        (void)remove_pending_error(head, std::current_exception());
+                        control_progress = true;
+                        continue;
+                    }
+                    if (retry->readiness == Readiness::Ready ||
+                        retry->readiness == Readiness::NeedsTransfer) {
+                        if (!retry->choice) {
+                            throw std::logic_error(
+                                "ready resource inspection has no admission choice");
+                        }
+                        AdmissionGrant grant = scheduler_.grant_head(
+                            head->id, retry->choice->summary().service_work_quanta);
+                        return admit_planned_request(
+                            head, std::move(*retry->choice), std::move(grant));
+                    }
+                    // Defensive: the first inspection already passed the allowance-independent
+                    // feasibility gate, so a retry on the same base cannot newly be
+                    // permanently infeasible. Kept for robustness against future planner changes.
+                    if (retry->readiness == Readiness::PermanentlyInfeasible) {
+                        (void)remove_pending_error(
+                            head, std::make_exception_ptr(RequestError(
+                                  RequestErrorKind::ContextLengthExceeded,
+                                  "request reservation exceeds Engine shared KV capacity")));
+                        control_progress = true;
+                        continue;
+                    }
+                }
+                // Genuinely unreclaimable (or transient block): fail only this request.
+                // A throw would stop the worker and refuse every later request.
                 ++cumulative_stats_.context_cache_exhausted_requests;
                 consecutive_context_cache_exhaustions_.fetch_add(1, std::memory_order_relaxed);
-                (void)remove_pending_error(
-                    head, std::make_exception_ptr(RequestError(
-                              RequestErrorKind::Overloaded,
-                              "context cache exhausted: an idle Engine found no placement")));
+                {
+                    const char* reason =
+                        head_inspection->block_reason == ResourceManagement::BlockReason::NoReclaimableOwner
+                            ? "context cache exhausted: no reclaimable owner to free capacity"
+                            : "context cache exhausted: no feasible placement for this request";
+                    (void)remove_pending_error(
+                        head, std::make_exception_ptr(RequestError(
+                                  RequestErrorKind::Overloaded, reason)));
+                }
                 control_progress = true;
                 continue;
             }

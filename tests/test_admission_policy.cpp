@@ -303,6 +303,12 @@ int main() {
     failures += check(active_set.size == 1 && active_set.requests[0].request_id == 21,
                       "active logical admission snapshot lost request identity");
 
+    // An idle (null) slot is not counted as active: only live lanes contribute.
+    std::array<std::shared_ptr<SchedulerRequest>, ninfer::kMaximumConcurrency> idle_slots{};
+    const auto idle_set = scheduler.active_admission_set(idle_slots, 1);
+    failures += check(idle_set.size == 0,
+                      "active_admission_set counted a null (idle) lane as active");
+
     slots[0]->state          = SchedulerRequest::State::Control;
     slots[0]->output.control = {7, 8, 9};
     const auto control       = scheduler.build_control_membership(slots, 1);

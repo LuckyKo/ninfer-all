@@ -3513,6 +3513,13 @@ smaller pool, each limitless request stays inside its share and they all run con
 that leaves no output beside the spare pages is sized without them, and one that alone overruns one
 lane's share can never run beside full-share lanes, so it keeps the whole remaining context.
 
+A `max_tokens` value is a KV **reservation** — the engine allocates Main KV pages for prompt + output
+plus speculative backend pages against `1/--max-concurrency` of each pool before the request starts.
+A client that requests the whole remaining context (`max_tokens = context_window - prompt_tokens`)
+therefore reserves essentially the entire pool for that turn; when the request completes, its
+retained checkpoint still owns those pages, and the next turn's admission depends on evicting or
+demoting that retained state.
+
 A run that exhausts the budget finishes with `finish_reason:"length"`, Responses `incomplete` with
 reason `max_output_tokens`, or Anthropic `stop_reason:"max_tokens"`, or
 `stop_reason:"model_context_window_exceeded"` when the budget was the remaining context. An explicit

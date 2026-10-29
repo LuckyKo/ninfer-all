@@ -258,9 +258,26 @@ public:
     using ContextTransactionOutcome =
         std::variant<ContextTransactionInProgress, MaterializationOutcome, ActiveCaptureOutcome>;
 
+    // Why a TemporarilyBlocked inspection was refused. Purely additive: readiness values
+    // are unchanged. The engine branches only on NoFeasiblePlacement (one bounded
+    // re-inspection with a thorough planning allowance before the 429); every other
+    // reason keeps the existing refuse path.
+    //   NoReclaimableOwner  — no evictable pressure owner exists; a genuine capacity floor.
+    //   NoFeasiblePlacement — an evictable owner exists but the planner proved no feasible
+    //                         placement; a thorough re-search is the last legitimate lever.
+    enum class BlockReason : std::uint8_t {
+        None,
+        TransactionOpen,
+        NoFreeLane,
+        UnsettledFork,
+        NoFeasiblePlacement,
+        NoReclaimableOwner,
+    };
+
     struct Inspection {
         Readiness readiness = Readiness::TemporarilyBlocked;
         std::optional<Choice> choice;
+        BlockReason block_reason = BlockReason::None;
     };
 
     ResourceManager(std::uint32_t lane_count, std::uint32_t private_catalog_capacity,
@@ -369,7 +386,7 @@ public:
                                      PlanningAllowance allowance = {}) {
         if (!std::holds_alternative<std::monostate>(transaction_) ||
             program.has_context_transaction()) {
-            return {.readiness = Readiness::TemporarilyBlocked};
+            return {.readiness = Readiness::TemporarilyBlocked, .block_reason = BlockReason::TransactionOpen};
         }
         if (publication_order == 0) {
             throw std::invalid_argument("request publication order is zero");
@@ -384,7 +401,7 @@ public:
                 break;
             }
         }
-        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked}; }
+        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked, .block_reason = BlockReason::NoFreeLane}; }
 
         const typename Planner::Clock::time_point planning_started = Planner::Clock::now();
         // NINFER_MAT_DEBUG traces how each catalogued checkpoint was or was not turned into a
@@ -623,12 +640,9 @@ public:
             }
         }
 
-        if (candidates.empty()) {
-            std::optional<AdmissionCandidate> root = program.inspect_admission(
-                prompt, base, *destination, nullptr, nullptr, std::nullopt, false);
-            // Isolated feasibility does not imply that an active Program is at a materialization
-            // boundary: an unfinished StateImage fork must settle before admission can be planned.
-            if (!root) { return {.readiness = Readiness::TemporarilyBlocked}; }
+        std::optional<AdmissionCandidate> root = program.inspect_admission(
+            prompt, base, *destination, nullptr, nullptr, std::nullopt, false);
+        if (root) {
             Candidate root_candidate{.plan = std::move(*root)};
             if (const auto graft_slot = root_candidate.plan->graft_shared_slot()) {
                 if (*graft_slot < shared_catalog_count_ &&
@@ -637,13 +651,45 @@ public:
                     root_candidate.shared_source = shared_capability(*graft_slot);
                 }
             }
+            const std::uint32_t root_index = static_cast<std::uint32_t>(candidates.size());
             candidates.push_back(std::move(root_candidate));
-        }
 
+            std::optional<Choice> selected =
+                plan_materialization(program, prompt, base, *destination, candidates,
+                                      publication_order, planning_started, provisional_demand,
+                                      allowance, root_index);
+            if (!selected) {
+                return {.readiness = Readiness::TemporarilyBlocked,
+                        .block_reason = has_evictable_pressure_owner()
+                            ? BlockReason::NoFeasiblePlacement
+                            : BlockReason::NoReclaimableOwner};
+            }
+            return {
+                .readiness = selected->needs_transfer() ? Readiness::NeedsTransfer : Readiness::Ready,
+                .choice    = std::move(selected),
+            };
+        }
+        // Root candidate unavailable (unsettled StateImage fork). If no continuation candidates
+        // exist, admission must wait; otherwise proceed with the continuation candidates alone.
+        if (candidates.empty()) {
+            return {.readiness = Readiness::TemporarilyBlocked,
+                    .block_reason = BlockReason::UnsettledFork};
+        }
+        // When root is unavailable (unsettled fork) but continuation candidates exist,
+        // root_candidate_index is 0 — pointing at a source-bearing continuation. The
+        // escape-hatch backstop rejects source-bearing candidates (its maximal target
+        // must not change the candidate identity), so the backstop cannot rescue this
+        // case. Admission falls through to the 429 path.
         std::optional<Choice> selected =
-            plan_materialization(program, prompt, base, *destination, candidates, publication_order,
-                                 planning_started, provisional_demand, allowance);
-        if (!selected) { return {.readiness = Readiness::TemporarilyBlocked}; }
+            plan_materialization(program, prompt, base, *destination, candidates,
+                                publication_order, planning_started, provisional_demand,
+                                allowance, 0);
+        if (!selected) {
+            return {.readiness = Readiness::TemporarilyBlocked,
+                    .block_reason = has_evictable_pressure_owner()
+                        ? BlockReason::NoFeasiblePlacement
+                        : BlockReason::NoReclaimableOwner};
+        }
         return {
             .readiness = selected->needs_transfer() ? Readiness::NeedsTransfer : Readiness::Ready,
             .choice    = std::move(selected),
@@ -2746,12 +2792,40 @@ private:
         return selected_frontiers;
     }
 
+    // Whether the manager can supply at least one evictable pressure owner to the planner.
+    [[nodiscard]] bool has_evictable_pressure_owner() const noexcept {
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            if (is_evictable_private_owner(slot)) return true;
+        }
+        for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
+            if (is_evictable_shared_owner(slot)) return true;
+        }
+        return false;
+    }
+
+    // A private catalog owner is evictable when it is Catalogued, has a handle, and has no
+    // active edge (i.e., no live request is currently consuming it).
+    [[nodiscard]] bool is_evictable_private_owner(std::uint32_t slot) const noexcept {
+        const CatalogEntry& entry = catalog_[slot];
+        return entry.state == CatalogState::Catalogued && entry.handle &&
+               !private_has_active_edge(slot);
+    }
+
+    // A shared catalog owner is evictable when it is Catalogued, has a handle, has zero
+    // transaction pins, and zero shared active edges.
+    [[nodiscard]] bool is_evictable_shared_owner(std::uint32_t slot) const noexcept {
+        const SharedCatalogEntry& entry = shared_catalog_[slot];
+        return entry.state == SharedCatalogState::Catalogued && entry.handle &&
+               entry.transaction_pins == 0 && shared_active_edge_count(slot) == 0;
+    }
+
     [[nodiscard]] std::optional<Choice>
     plan_materialization(Program& program, const PreparedPrompt& prompt,
                          const RequestBasePlan& base, LaneId destination,
                          std::vector<Candidate>& candidates, std::uint64_t publication_order,
                          typename Planner::Clock::time_point planning_started,
-                         PrefixDemandRecord& provisional_demand, PlanningAllowance allowance) {
+                         PrefixDemandRecord& provisional_demand, PlanningAllowance allowance,
+                         std::uint32_t root_candidate_index = 0) {
         std::vector<typename Planner::CandidateInput> candidate_inputs;
         std::vector<const ContinuationHandle*> private_owners;
         std::vector<PlanningOwnerId> private_owner_ids;
@@ -2790,11 +2864,10 @@ private:
             checkpoint_policies.reserve(prefix_index_.size());
 
             for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
-                const CatalogEntry& entry = catalog_[slot];
-                if (entry.state != CatalogState::Catalogued || !entry.handle ||
-                    private_has_active_edge(slot)) {
+                if (!is_evictable_private_owner(slot)) {
                     continue;
                 }
+                const CatalogEntry& entry = catalog_[slot];
                 const PlanningOwnerId owner{.value =
                                                 static_cast<std::uint32_t>(owner_records.size())};
                 private_owners.push_back(&*entry.handle);
@@ -2850,11 +2923,10 @@ private:
                 });
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
-                const SharedCatalogEntry& entry = shared_catalog_[slot];
-                if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
-                    entry.transaction_pins != 0 || shared_active_edge_count(slot) != 0) {
+                if (!is_evictable_shared_owner(slot)) {
                     continue;
                 }
+                const SharedCatalogEntry& entry = shared_catalog_[slot];
                 const PlanningOwnerId owner{.value =
                                                 static_cast<std::uint32_t>(owner_records.size())};
                 shared_owners.push_back(&*entry.handle);
@@ -3019,7 +3091,8 @@ private:
         };
 
         std::optional<typename Planner::Result> planned =
-            planner_.plan(program, prompt, cost_model_, candidate_inputs, 0, build_pressure_inputs,
+            planner_.plan(program, prompt, cost_model_, candidate_inputs, root_candidate_index,
+                          build_pressure_inputs,
                           logical_goal, final_schedule, planning_started, allowance);
         const auto selected_candidate =
             planned ? std::find_if(candidate_inputs.begin(), candidate_inputs.end(),

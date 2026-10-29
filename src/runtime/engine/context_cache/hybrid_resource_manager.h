@@ -111,9 +111,19 @@ public:
     using ContextTransactionOutcome =
         std::variant<ContextTransactionInProgress, MaterializationOutcome, ActiveCaptureOutcome>;
 
+    enum class BlockReason : std::uint8_t {
+        None,
+        TransactionOpen,
+        NoFreeLane,
+        UnsettledFork,
+        NoFeasiblePlacement,
+        NoReclaimableOwner,
+    };
+
     struct Inspection {
         Readiness readiness = Readiness::TemporarilyBlocked;
         std::optional<Choice> choice;
+        BlockReason block_reason = BlockReason::None;
     };
 
     explicit HybridResourceManager(std::uint32_t lane_count) : lane_count_(lane_count) {
@@ -126,7 +136,7 @@ public:
                                      const RequestBasePlan& base, std::uint64_t publication_order,
                                      PlanningAllowance /*allowance*/ = {}) {
         if (open_lane_ || program.has_context_transaction()) {
-            return {.readiness = Readiness::TemporarilyBlocked};
+            return {.readiness = Readiness::TemporarilyBlocked, .block_reason = BlockReason::TransactionOpen};
         }
         if (publication_order == 0) {
             throw std::invalid_argument("request publication order is zero");
@@ -141,8 +151,13 @@ public:
                 break;
             }
         }
-        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked}; }
+        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked, .block_reason = BlockReason::NoFreeLane}; }
         Quote quote = program.hybrid_quote(prompt, base, *destination);
+        if (quote.readiness == Readiness::TemporarilyBlocked) {
+            // Hybrid mode has no catalog/pressure owners; nothing to reclaim, so the
+            // engine must not retry (NoReclaimableOwner falls through to 429).
+            return {.readiness = quote.readiness, .block_reason = BlockReason::NoReclaimableOwner};
+        }
         if (quote.readiness != Readiness::Ready) { return {.readiness = quote.readiness}; }
         return {.readiness = Readiness::Ready, .choice = Choice(std::move(quote))};
     }
