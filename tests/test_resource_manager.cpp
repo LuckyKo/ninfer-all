@@ -1105,13 +1105,31 @@ public:
         return assessment;
     }
 
+    [[nodiscard]] bool valid_continuation(const FakeContinuationHandle& handle) const noexcept {
+        return std::find(invalid_continuation_ids.begin(), invalid_continuation_ids.end(),
+                         handle.id) == invalid_continuation_ids.end();
+    }
+
+    [[nodiscard]] bool valid_shared_prefix(const FakeSharedPrefixHandle& handle) const noexcept {
+        return std::find(invalid_shared_prefix_ids.begin(), invalid_shared_prefix_ids.end(),
+                         handle.id) == invalid_shared_prefix_ids.end();
+    }
+
     [[nodiscard]] std::vector<CheckpointRecoveryAlternativeWork>
-    checkpoint_recovery_work(const FakeContinuationHandle&, CheckpointRef) const {
+    checkpoint_recovery_work(const FakeContinuationHandle& owner, CheckpointRef) const {
+        priced_continuation_ids.push_back(owner.id);
+        if (!valid_continuation(owner)) {
+            throw std::logic_error("checkpoint recovery owner is stale");
+        }
         return {fake_recovery_work(0)};
     }
 
     [[nodiscard]] std::vector<CheckpointRecoveryAlternativeWork>
-    checkpoint_recovery_work(const FakeSharedPrefixHandle&, CheckpointRef) const {
+    checkpoint_recovery_work(const FakeSharedPrefixHandle& owner, CheckpointRef) const {
+        priced_shared_ids.push_back(owner.id);
+        if (!valid_shared_prefix(owner)) {
+            throw std::logic_error("shared checkpoint recovery owner is stale");
+        }
         return {fake_recovery_work(0)};
     }
 
@@ -1321,6 +1339,13 @@ public:
     bool retained_long_anchor_infeasible = false;
     // The private replacement the most recent capture inspection was asked to price.
     mutable std::optional<CheckpointRef> last_capture_private_replacement;
+    // Handles this Program no longer accepts: models a manager catalog entry whose continuation
+    // slot was activated or recycled after the manager catalogued it.
+    std::vector<std::uint32_t> invalid_continuation_ids;
+    std::vector<std::uint32_t> invalid_shared_prefix_ids;
+    // Which owners the manager actually asked to price, in order.
+    mutable std::vector<std::uint32_t> priced_continuation_ids;
+    mutable std::vector<std::uint32_t> priced_shared_ids;
     bool abort_salvage_next                              = false;
     bool abort_capture_start                             = false;
     bool report_shared_source_summary                    = false;
@@ -4137,6 +4162,127 @@ void test_shared_capture_combines_two_pressure_owners() {
     (void)finish_active(manager, program, active);
 }
 
+// A catalogued owner whose slot the Program no longer accepts must never be priced: the
+// manager filters owners before asking the Program for recovery work, so the Program's
+// "checkpoint recovery owner is stale" guard is unreachable from capture planning.
+void test_capture_planning_skips_a_catalogued_owner_the_program_no_longer_accepts() {
+    FakeManager manager = make_manager(1, 4, 1);
+    FakeProgram program;
+    const ActiveRequest stale = start_active(manager, program, 41, make_base(41), 1);
+    (void)finish_active(manager, program, stale);
+    const ActiveRequest live = start_active(manager, program, 42, make_base(42), 2);
+    (void)finish_active(manager, program, live);
+
+    // Both residents still look catalogued to the manager. Only the Program knows that 41's
+    // slot was activated/recycled since it was catalogued.
+    program.invalid_continuation_ids.push_back(stale.sequence.id);
+
+    FakeRequestBasePlan shared_request = make_base(43);
+    shared_request.cache.opportunities.push_back(FakeContextCache::Opportunity{
+        .kind     = ninfer::PromptCacheMarkerKind::SharedStablePrefix,
+        .evidence = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+        .frontier = 64,
+    });
+    const ActiveRequest active       = start_active(manager, program, 43, shared_request, 3);
+    program.required_pressure_actions    = 1;   // satisfiable by the one remaining valid owner
+    program.pressure_action_immediate_ns = 0;
+    program.capture_assessment = FakeCaptureAssessment{
+        .shortlist_key          = FakeShortlistKey{.digest = 43, .frontier = 64},
+        .shared_evidence        = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+        .protected_rebuild_work = PrefillWork{.tokens = 64},
+        .publishes_shared       = true,
+        .physically_feasible    = false,
+    };
+
+    // Scope the recorder to the reserve call only: owners that were valid when they were
+    // published get priced during setup (start/finish), which is identical before and after
+    // the fix and therefore not a discriminator. What matters is whether reserve_active_capture
+    // asks to price the now-stale owner.
+    program.priced_continuation_ids.clear();
+    program.priced_shared_ids.clear();
+
+    // Pre-fix: reserve_active_capture priced owner 41 and the fake threw the Program's
+    // "checkpoint recovery owner is stale" logic_error, which run_test reports as a failure.
+    const auto reserved =
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 7}, 0, {});
+    require(reserved == FakeManager::ActiveCaptureReserveResult::Reserved,
+            "capture planning with a stale owner did not reserve");
+    const auto& priced = program.priced_continuation_ids;
+    require(std::find(priced.begin(), priced.end(), stale.sequence.id) == priced.end(),
+            "capture planning priced a continuation the Program does not accept");
+    require(std::find(priced.begin(), priced.end(), live.sequence.id) != priced.end(),
+            "capture planning stopped pricing valid owners");
+}
+
+// Mirror of the private discriminator for the shared-prefix path: a catalogued shared
+// owner whose handle the Program no longer accepts must never be priced, so the shared
+// "shared checkpoint recovery owner is stale" guard stays unreachable from capture planning.
+void test_capture_planning_skips_a_shared_prefix_the_program_no_longer_accepts() {
+    FakeManager manager = make_manager(1, 4, 2);
+    FakeProgram program;
+
+    // Publish two shared owners. The fake assigns shared handle ids from a counter, so
+    // these become ids 1 and 2.
+    const auto publish_shared = [&](std::uint32_t content, std::uint32_t frontier,
+                                    std::uint64_t publication_order) {
+        FakeRequestBasePlan base = make_base(content);
+        base.cache.opportunities.push_back(FakeContextCache::Opportunity{
+            .kind     = ninfer::PromptCacheMarkerKind::SharedStablePrefix,
+            .evidence = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .frontier = frontier,
+        });
+        const ActiveRequest req = start_active(manager, program, content, base, publication_order);
+        program.capture_assessment = FakeCaptureAssessment{
+            .shortlist_key          = FakeShortlistKey{.digest = content, .frontier = frontier},
+            .shared_evidence        = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+            .protected_rebuild_work = PrefillWork{.tokens = frontier},
+            .publishes_shared       = true,
+            .physically_feasible    = true,
+        };
+        require(manager.reserve_active_capture(program, req.lane, FakeCaptureOffer{.id = content}, 0, {})
+                    == FakeManager::ActiveCaptureReserveResult::Reserved,
+                "shared fixture did not reserve its publication");
+        auto progress      = manager.progress_context_transaction(program, {});
+        const auto outcome = std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress));
+        require(outcome.status == ContextTransactionStatus::Published,
+                "shared fixture did not publish its prefix");
+        program.capture_assessment = FakeCaptureAssessment{};
+        (void)finish_active(manager, program, req);
+    };
+    publish_shared(51, 32, 1);   // shared owner id 1 -> marked stale below
+    publish_shared(52, 33, 2);   // shared owner id 2 -> control, stays valid
+
+    // Both shared owners still look catalogued to the manager. Only the Program knows that
+    // owner 1's slot was activated/recycled since it was catalogued.
+    program.invalid_shared_prefix_ids.push_back(1);
+
+    // Drive a capture-planning pass over the catalog.
+    const ActiveRequest active = start_active(manager, program, 53, make_base(53), 3);
+    program.required_pressure_actions    = 1;
+    program.pressure_action_immediate_ns = 0;
+    program.capture_assessment = FakeCaptureAssessment{
+        .shortlist_key          = FakeShortlistKey{.digest = 53, .frontier = 64},
+        .shared_evidence        = ninfer::SharedCandidateEvidence::ExplicitBoundary,
+        .protected_rebuild_work = PrefillWork{.tokens = 64},
+        .publishes_shared       = true,
+        .physically_feasible    = false,
+    };
+
+    // Scope the recorder to this call: shared owners that were valid when published get
+    // priced during the fixture (identical before and after the fix), so only what
+    // reserve_active_capture prices now is a discriminator.
+    program.priced_shared_ids.clear();
+
+    // Pre-fix: the shared pricing loop priced owner 1 and the fake threw the Program's
+    // shared "checkpoint recovery owner is stale" logic_error, which run_test reports as a failure.
+    (void)manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 9}, 0, {});
+    const auto& priced = program.priced_shared_ids;
+    require(std::find(priced.begin(), priced.end(), 1) == priced.end(),
+            "capture planning priced a shared prefix the Program does not accept");
+    require(std::find(priced.begin(), priced.end(), 2) != priced.end(),
+            "capture planning stopped pricing valid shared prefixes");
+}
+
 // A shared publication that is physically infeasible has to be able to look for something to
 // reclaim.  Victim enumeration used to be gated on pressure_evidence alone -- evidence that says
 // whether DISPLACING a shared slot is warranted, which is a different question from whether a
@@ -5720,6 +5866,10 @@ int main() {
              test_shared_fanout_keeps_owner_edges_live_across_summary_refresh);
     run_test("shared capture multi-owner pressure",
              test_shared_capture_combines_two_pressure_owners);
+    run_test("capture planning skips an owner the program no longer accepts",
+             test_capture_planning_skips_a_catalogued_owner_the_program_no_longer_accepts);
+    run_test("capture planning skips a shared prefix the program no longer accepts",
+             test_capture_planning_skips_a_shared_prefix_the_program_no_longer_accepts);
     run_test("shared boundaries beyond the subset search",
              test_more_shared_boundaries_than_the_subset_search_still_plan);
     run_test("shared candidate narrowing ranks reuse domains",

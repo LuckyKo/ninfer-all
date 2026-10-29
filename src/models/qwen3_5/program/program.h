@@ -1170,6 +1170,10 @@ public:
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const SharedPrefixHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
+    // Whether this Program still owns the slot the handle names, at the handle's generation, in a
+    // role that can be priced. A catalogued owner whose slot was activated or recycled fails.
+    [[nodiscard]] bool valid_continuation(const ContinuationHandle& handle) const noexcept;
+    [[nodiscard]] bool valid_shared_prefix(const SharedPrefixHandle& handle) const noexcept;
     [[nodiscard]] CapturePressurePlanningSession
     begin_capture_pressure_planning(const CaptureAssessment& assessment,
                                     std::span<const ContinuationHandle* const> private_owners,

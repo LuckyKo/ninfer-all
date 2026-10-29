@@ -567,6 +567,14 @@ Program::checkpoint_recovery_work(const SharedPrefixHandle& owner,
     return impl_->checkpoint_recovery_work(owner, checkpoint);
 }
 
+bool Program::valid_continuation(const ContinuationHandle& handle) const noexcept {
+    return impl_->valid_continuation(handle);
+}
+
+bool Program::valid_shared_prefix(const SharedPrefixHandle& handle) const noexcept {
+    return impl_->valid_shared_prefix(handle);
+}
+
 bool Program::shared_capture_matches(const CaptureOffer& offer,
                                      const SharedPrefixHandle& shared) const {
     return impl_->shared_capture_matches(offer, shared);

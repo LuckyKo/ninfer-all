@@ -526,11 +526,14 @@ public:
                 if (!index.shared) {
                     const CatalogEntry& entry = catalog_[index.slot];
                     if (entry.state != CatalogState::Catalogued || !entry.handle ||
-                        private_has_active_edge(index.slot)) {
+                        private_has_active_edge(index.slot) ||
+                        !program.valid_continuation(*entry.handle)) {
                         cdbg_log("[candgen] priv SKIP slot=%u state=%d handle=%d active_edge=%d "
-                                 "(key matched)\n",
+                                 "valid=%d (key matched)\n",
                                  index.slot, static_cast<int>(entry.state), entry.handle ? 1 : 0,
-                                 private_has_active_edge(index.slot) ? 1 : 0);
+                                 private_has_active_edge(index.slot) ? 1 : 0,
+                                 entry.handle ? static_cast<int>(program.valid_continuation(
+                                     *entry.handle)) : -1);
                         continue;
                     }
                     // Two more requests must not consume their source. One that publishes
@@ -615,7 +618,8 @@ public:
                 }
 
                 const SharedCatalogEntry& entry = shared_catalog_[index.slot];
-                if (entry.state != SharedCatalogState::Catalogued || !entry.handle) { continue; }
+                if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
+                    !program.valid_shared_prefix(*entry.handle)) { continue; }
                 std::optional<AdmissionCandidate> plan = program.inspect_admission(
                     prompt, base, *destination, nullptr, &*entry.handle, index.checkpoint, false);
                 if (!plan) { continue; }
@@ -963,7 +967,8 @@ public:
                 for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
                     SharedCatalogEntry& entry = shared_catalog_[slot];
                     if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
-                        entry.transaction_pins != 0 || shared_active_edge_count(slot) != 0) {
+                        entry.transaction_pins != 0 || shared_active_edge_count(slot) != 0 ||
+                        !program.valid_shared_prefix(*entry.handle)) {
                         continue;
                     }
                     CaptureAssessment assessment = program.inspect_capture(
@@ -1000,8 +1005,10 @@ public:
             };
             for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
                 const CatalogEntry& entry = catalog_[slot];
+                // The Program's own slot may have been activated or recycled since this entry was
+                // catalogued; such an owner cannot be priced, so it never enters the plan.
                 if (entry.state != CatalogState::Catalogued || !entry.handle ||
-                    private_has_active_edge(slot)) {
+                    private_has_active_edge(slot) || !program.valid_continuation(*entry.handle)) {
                     continue;
                 }
                 const PlanningOwnerId owner{
@@ -1036,7 +1043,10 @@ public:
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
                 const SharedCatalogEntry& entry = shared_catalog_[slot];
-                if (entry.state != SharedCatalogState::Catalogued || !entry.handle) { continue; }
+                if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
+                    !program.valid_shared_prefix(*entry.handle)) {
+                    continue;
+                }
                 const PlanningOwnerId owner{
                     .value = static_cast<std::uint32_t>(capture_owner_records.size())};
                 capture_owner_records.push_back(PlanningOwnerRecord{
@@ -1101,7 +1111,7 @@ public:
                     for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
                         const CatalogEntry& entry = catalog_[slot];
                         if (entry.state != CatalogState::Catalogued || !entry.handle ||
-                            private_has_active_edge(slot)) {
+                            private_has_active_edge(slot) || !program.valid_continuation(*entry.handle)) {
                             continue;
                         }
                         private_owners.push_back(&*entry.handle);
@@ -1113,7 +1123,8 @@ public:
                         if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
                             entry.transaction_pins != 0 || shared_active_edge_count(slot) != 0 ||
                             entry.id == scenario.replacement_id ||
-                            (scenario.reclaims_slot && slot == scenario.publication_slot)) {
+                            (scenario.reclaims_slot && slot == scenario.publication_slot) ||
+                            !program.valid_shared_prefix(*entry.handle)) {
                             continue;
                         }
                         shared_owners.push_back(&*entry.handle);
@@ -2671,10 +2682,13 @@ private:
         };
         for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
             const CatalogEntry& entry = catalog_[slot];
+            // The Program's own slot may have been activated or recycled since this entry was
+            // catalogued; such an owner cannot be priced, so it never enters the plan.
             if (entry.state != CatalogState::Catalogued || !entry.handle ||
                 private_has_active_edge(slot) ||
                 (selected_candidate.private_source &&
-                 slot == selected_candidate.private_source->slot)) {
+                 slot == selected_candidate.private_source->slot) ||
+                !program.valid_continuation(*entry.handle)) {
                 continue;
             }
             const PlanningOwnerId owner{.value = next_projected_owner++};
@@ -2694,7 +2708,10 @@ private:
         }
         for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
             const SharedCatalogEntry& entry = shared_catalog_[slot];
-            if (entry.state != SharedCatalogState::Catalogued || !entry.handle) { continue; }
+            if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
+                !program.valid_shared_prefix(*entry.handle)) {
+                continue;
+            }
             const PlanningOwnerId owner{.value = next_projected_owner++};
             projected_owners.push_back(ContextPortfolioOwnerPolicy{
                 .owner                  = owner,
@@ -2793,6 +2810,11 @@ private:
     }
 
     // Whether the manager can supply at least one evictable pressure owner to the planner.
+    // Intentionally NOT given the Program's valid_continuation/valid_shared_prefix filter: this
+    // predicate reports reclaimability (a block-reason), not pricing eligibility, so it stays
+    // manager-scoped. A handle that is only stale to the Program yields at most a benign
+    // diagnostic mismatch (NoFeasiblePlacement vs NoReclaimableOwner), never a correctness issue,
+    // because the actual pricing/recovery loops filter staleness separately.
     [[nodiscard]] bool has_evictable_pressure_owner() const noexcept {
         for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
             if (is_evictable_private_owner(slot)) return true;
@@ -2868,6 +2890,11 @@ private:
                     continue;
                 }
                 const CatalogEntry& entry = catalog_[slot];
+                // is_evictable_private_owner guarantees entry.handle; the Program's slot may not
+                // agree, and an owner it does not accept cannot be priced or evicted.
+                if (!program.valid_continuation(*entry.handle)) {
+                    continue;
+                }
                 const PlanningOwnerId owner{.value =
                                                 static_cast<std::uint32_t>(owner_records.size())};
                 private_owners.push_back(&*entry.handle);
@@ -2927,6 +2954,11 @@ private:
                     continue;
                 }
                 const SharedCatalogEntry& entry = shared_catalog_[slot];
+                // is_evictable_shared_owner guarantees entry.handle; the Program's slot may not
+                // agree, and an owner it does not accept cannot be priced or evicted.
+                if (!program.valid_shared_prefix(*entry.handle)) {
+                    continue;
+                }
                 const PlanningOwnerId owner{.value =
                                                 static_cast<std::uint32_t>(owner_records.size())};
                 shared_owners.push_back(&*entry.handle);
