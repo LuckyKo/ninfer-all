@@ -1494,6 +1494,134 @@ int exercise_shared_anchor_entitlement(const char* artifact) {
     return 0;
 }
 
+// Main-KV analogue of exercise_shared_anchor_entitlement: a consumed private-source request whose
+// long shared system prompt is also held by another owner (its full pages are COW-shared, address_
+// references > 1) must not reject itself on the main-KV axis. Two conversations share a long system
+// prompt and each grows toward the near-capacity prompt; with max_context == kv_capacity == 1024 the
+// root entitlement E is bounded by max_context (16 pages) while the consumed prefix page count P_floor
+// climbs toward E, so the guard's predicate S > E - P_floor held on HEAD. The guard's S -- the COW-
+// shared main-KV pages of the consumed private source (shared_replica_additions.device.main_kv_pages
+// / main_shared) -- is INTERNAL and has NO public Engine-surface signal; no public stat attests it.
+// The load-bearing, observable discriminator is ADMISSION: on HEAD the consume-branch guard at
+// request_plan.cpp ("consumed prefix exceeds its active KV entitlement") threw a logic_error, latching
+// the Engine (engine_core.h crash_locked) so is_available() goes false and every later request fails;
+// post-fix the true exclusive footprint (E - S) + tail fits, so the request ADMITS. Admitting under a
+// high frontier is itself the evidence that E - S fit. The definitive red-on-HEAD / green-post-fix
+// confirmation needs a real qwen3_5 artifact and was NOT executed on this host (none present); the
+// scenario is wired, compiles, and SKIPs (77) without one.
+int exercise_consumed_main_kv_shared_entitlement(const char* artifact) {
+    ninfer::EngineOptions options;
+    options.artifact_path                        = artifact;
+    options.max_context                          = 1024;
+    options.kv_capacity                          = ninfer::KvCapacityPolicy::explicit_capacity(1024);
+    options.prefill_chunk                        = 256;
+    options.speculative.backend                  = ninfer::SpeculativeBackend::Mtp;
+    options.speculative.draft_tokens             = 3;
+    options.speculative.proposal_head            = ninfer::ProposalHead::Optimized;
+    options.max_concurrency                      = 1;
+    options.max_pending_requests                 = 1;
+    options.context_cache.device_state_slots     = 1;
+    options.context_cache.host_state_slots       = 4;
+    options.context_cache.host_kv_capacity_bytes = std::size_t{64} << 20U;
+    options.context_cache.max_private_continuations         = 2;
+    options.context_cache.max_shared_prefixes               = 4;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    ninfer::Engine engine(std::move(options));
+
+    ninfer::RequestOptions request;
+    request.execution.requested_output_tokens = 1;
+    request.execution.sampling.temperature    = 0.0F;
+    request.execution.allow_prefix_reuse      = true;
+    request.stop.include_model_defaults       = false;
+
+    // A deliberately long shared system prompt: its full pages are referenced by both lineages,
+    // which is what raises the shared-prefix page count S on the main-KV axis.
+    std::string system =
+        "You are a careful engineering assistant. Follow the house style: short sentences, units "
+        "on every number, and name the assumption behind every estimate.";
+    for (int line = 0; line < 18; ++line) {
+        system += " Rule " + std::to_string(line) +
+                  ": prefer measured figures to recalled ones, and say which you used, and cite "
+                  "the method that produced each number you report.";
+    }
+    const auto conversation = [&](const std::vector<std::string>& turns) {
+        ninfer::PromptInput prompt;
+        ninfer::ChatMessage head;
+        head.role = ninfer::ChatRole::System;
+        head.parts.push_back(ninfer::MessagePart{
+            .kind = ninfer::MessagePartKind::Text, .text = system, .media = {}});
+        prompt.messages.push_back(std::move(head));
+        for (std::size_t index = 0; index < turns.size(); ++index) {
+            ninfer::ChatMessage message;
+            message.role = index % 2 == 0 ? ninfer::ChatRole::User : ninfer::ChatRole::Assistant;
+            message.parts.push_back(ninfer::MessagePart{
+                .kind = ninfer::MessagePartKind::Text, .text = turns[index], .media = {}});
+            prompt.messages.push_back(std::move(message));
+        }
+        prompt.options.enable_thinking = false;
+        prompt.context_cache.markers.push_back(ninfer::PromptCacheMarker{
+            .after_message_count = 1,
+            .kind                = ninfer::PromptCacheMarkerKind::PrivateLongAnchor,
+            .location            = ninfer::PromptCacheMarkerLocation::MessageBoundary,
+        });
+        return prompt;
+    };
+
+    std::array<std::vector<std::string>, 2> turns{
+        std::vector<std::string>{"Plan a three-day walking route through the lake district."},
+        std::vector<std::string>{"Summarise the trade-offs between paged and contiguous KV."}};
+    std::uint32_t max_frontier_tokens = 0;
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        for (std::size_t lineage = 0; lineage < turns.size(); ++lineage) {
+            const ninfer::GenerationResult result =
+                engine.generate(engine.prepare(conversation(turns[lineage])), request);
+        // PRIMARY guard for this regression: the removed guard's failure mode is a latched Engine
+        // (no token, is_available() false). This in-loop admission check is what FAILS on HEAD (the
+        // guard throws -> Engine latches) and PASSES post-fix; it is the load-bearing discriminator.
+        if (result.generated_token_ids.size() != 1 || !engine.is_available()) {
+            std::cerr << "consumed shared-prefix main-KV request rejected or latched the Engine: "
+                      << "round=" << round << " lineage=" << lineage
+                      << " available=" << engine.is_available() << "\n";
+            return 1;
+        }
+        // REGIME proxy only -- NOT an attestation of the guard's S (that is internal and unobservable).
+        // last_selected_frontier_tokens is stamped on EVERY selection, so this max over the run only
+        // shows the workload reached near-capacity frontiers; it is NOT the specific regressing
+        // request's frontier. Kept solely so the scenario cannot pass vacuously on a run that never
+        // entered a near-capacity regime.
+        const ninfer::RuntimeStats stats = engine.runtime_stats();
+        if (stats.last_selected_frontier_tokens > max_frontier_tokens) {
+            max_frontier_tokens = stats.last_selected_frontier_tokens;
+        }
+        turns[lineage].push_back("Answer " + std::to_string(round) + " for lineage " +
+                    std::to_string(lineage) +
+                    ", with enough detail to fill a page of the report.");
+        turns[lineage].push_back("Continue with part " + std::to_string(round + 1) +
+                    " and restate the assumptions and units used above.");
+        }
+    }
+    // Honest terminal state. The removed guard's predicate is S > E - P_floor, but its S (the COW-
+    // shared main-KV pages of a consumed private source) is internal and has NO public signal, so this
+    // test CANNOT attest S directly. The load-bearing guard is the in-loop admission check above: a
+    // consumed private-source request at a near-capacity frontier LATCHES the Engine on HEAD and ADMITS
+    // post-fix. The frontier-max below is a REGIME proxy only -- last_selected_frontier_tokens is stamped
+    // on every selection, so max over the run only proves the workload reached near-capacity frontiers
+    // (the construction's ~2.8k-char shared prompt reliably produces ~700-900 tokens), NOT that any
+    // specific request tripped the guard. It is kept so the scenario cannot pass vacuously on a run that
+    // never reached a near-capacity regime. It does NOT claim to measure S or the regressing request's
+    // frontier. Definitive red-on-HEAD / green-post-fix needs a real qwen3_5 artifact (not present here).
+    constexpr std::uint32_t guard_regime_frontier_floor = 384U;  // ~6 pages; regime proxy, not S
+    if (!engine.is_available() || max_frontier_tokens < guard_regime_frontier_floor) {
+        std::cerr << "consumed-main-kv-shared-entitlement scenario did not reach a near-capacity "
+                     "regime (frontier proxy only; the guard's S is internal and unobservable): "
+                  << "max_frontier=" << max_frontier_tokens
+                  << " frontier_floor=" << guard_regime_frontier_floor
+                  << " available=" << engine.is_available() << "\n";
+        return 1;
+    }
+    return 0;
+}
+
 ninfer::EngineOptions automatic_anchor_engine_options(const char* artifact,
                                                       std::uint32_t device_state_slots,
                                                       std::uint32_t host_state_slots,
@@ -4881,6 +5009,8 @@ int run() {
             result = exercise_review_anchor_spacing(artifact);
         } else if (scenario == "shared-anchor-entitlement") {
             result = exercise_shared_anchor_entitlement(artifact);
+        } else if (scenario == "consumed-main-kv-shared-entitlement") {
+            result = exercise_consumed_main_kv_shared_entitlement(artifact);
         } else if (scenario == "automatic-private-anchors") {
             result = exercise_automatic_private_anchors(artifact);
         } else if (scenario == "endpoint-anchor-adoption") {

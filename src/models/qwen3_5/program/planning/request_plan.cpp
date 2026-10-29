@@ -1172,12 +1172,18 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
     detail::PhysicalResources retained_tail_preparation_peak = {};
     const auto plan_retained_tail_release =
         [&](KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
-            KVAddressSpaceHandle address, std::uint32_t frontier, std::uint32_t active_pages,
+            KVAddressSpaceHandle address, std::uint32_t frontier, std::uint32_t footprint_pages,
             std::uint32_t missing_source_pages, bool prefix_fork, bool& staged,
             runtime::ContextResourceClass resource) {
             const std::uint32_t required = kv_pages_for_tokens(frontier);
+            // The caller passes the request's netted footprint directly. The one-page tail
+            // indicator (whole-prefix ceil minus floor) is derived here, keeping the sum
+            // value-identical to the previous `required + (footprint - whole_prefix_pages)`
+            // form while removing the caller-side split that produced an underflow.
+            const std::uint32_t tail_pages =
+                required - frontier / static_cast<std::uint32_t>(kPagedKVPageSize);
             const std::uint64_t final_without_release =
-                static_cast<std::uint64_t>(required) + active_pages;
+                static_cast<std::uint64_t>(footprint_pages) + tail_pages;
             const std::uint32_t capacity = pages.physical_pool().usable_pages();
             if (final_without_release <= capacity) { return true; }
             if (!prefix_fork || frontier == 0 ||
@@ -1270,7 +1276,7 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         retained_tail_preparation_peak = {};
         if (!plan_retained_tail_release(
                 *text_kv_addresses, *text_kv_pages, source_kv->text, plan->reuse_base,
-                active_resources.device.main_kv_pages,
+                active.main_kv_pages,
                 source_replica_additions.device.main_kv_pages, plan->text_prefix_fork_required,
                 plan->text_retained_tail_release, runtime::ContextResourceClass::MainKV)) {
             return std::nullopt;
@@ -1278,7 +1284,7 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         if (source_kv->backend) {
             if (!plan_retained_tail_release(
                     *backend_kv_addresses, *backend_kv_pages, *source_kv->backend, backend_frontier,
-                    active_resources.device.backend_kv_pages,
+                    active.backend_kv_pages,
                     source_replica_additions.device.backend_kv_pages,
                     plan->backend_prefix_fork_required, plan->backend_retained_tail_release,
                     runtime::ContextResourceClass::BackendKV)) {
@@ -1452,34 +1458,22 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
     retained_tail_removed        = {};
     retained_tail_preparation_peak = {};
     if (source != nullptr && source->kv) {
-        // Consume-specific netting: the predicate's `required` already counts the full prefix
-        // pages (including the non-aligned partial), so `active_pages` must carry only the pages
-        // beyond the whole prefix -- the leftover partial page is what pushes the claim to
-        // capacity + 1 and is resolved by the staged tail release. This differs from the Retain
-        // branch, which passes the candidate's own full window (it keeps a private prefix copy).
-        // The fit decision is intentionally deferred to physical_peak_fits, so the return value
-        // is discarded here.
-        const std::uint32_t page_size        = static_cast<std::uint32_t>(kPagedKVPageSize);
-        const std::uint32_t main_full_pages  = plan->reuse_base / page_size;
+        // Pass the request's netted exclusive footprint directly; plan_retained_tail_release
+        // derives the whole-prefix page count and the one-page tail indicator internally, so
+        // no caller-side split (and its underflow precondition) is needed. The fit decision
+        // is intentionally deferred to physical_peak_fits, so the return value is discarded here.
         const std::uint32_t consume_backend_frontier =
             backend_frontier_at(speculative_backend, plan->reuse_base);
-        const std::uint32_t backend_full_pages = consume_backend_frontier / page_size;
-        if (main_full_pages > exclusive_active.main_kv_pages) {
-            throw std::logic_error("consumed prefix exceeds its active KV entitlement");
-        }
         (void)plan_retained_tail_release(
             *text_kv_addresses, *text_kv_pages, source->kv->text, plan->reuse_base,
-            exclusive_active.main_kv_pages - main_full_pages,
+            exclusive_active.main_kv_pages,
             shared_replica_additions.device.main_kv_pages,
             plan->text_prefix_fork_required, plan->text_retained_tail_release,
             runtime::ContextResourceClass::MainKV);
         if (source->kv->backend) {
-            if (backend_full_pages > exclusive_active.backend_kv_pages) {
-                throw std::logic_error("consumed Backend prefix exceeds its active KV entitlement");
-            }
             (void)plan_retained_tail_release(
                 *backend_kv_addresses, *backend_kv_pages, *source->kv->backend,
-                consume_backend_frontier, exclusive_active.backend_kv_pages - backend_full_pages,
+                consume_backend_frontier, exclusive_active.backend_kv_pages,
                 shared_replica_additions.device.backend_kv_pages,
                 plan->backend_prefix_fork_required, plan->backend_retained_tail_release,
                 runtime::ContextResourceClass::BackendKV);
