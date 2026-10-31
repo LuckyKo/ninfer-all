@@ -304,7 +304,8 @@ void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private
     // capacities: Host KV bytes from N × ceil(M/64) × page_stride, state slots from the checkpoint
     // inventory, and the private-continuation catalog. Explicit --host-kv-mib / --host-state-slots /
     // --max-private-continuations / --kv-capacity / --device-state-slots win for the value they name.
-    // Clears checkpoint_sessions and checkpoint_context after resolving.
+    // Keeps the checkpoint_sessions / checkpoint_context intent fields set after resolving, so
+    // the pressure planner can protect the reserved bound checkpoint sessions.
     void resolve_checkpoint_space(ContextCacheOptions& cache, std::uint32_t capacity,
                                   std::uint32_t max_concurrency,
                                   std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes,

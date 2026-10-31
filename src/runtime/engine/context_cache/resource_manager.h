@@ -2855,6 +2855,10 @@ private:
         std::vector<PlanningOwnerId> shared_owner_ids;
         std::vector<PlanningOwnerRecord> owner_records;
         std::vector<MaterializationOwnerPolicy> owner_policies;
+        // Built in the same push sites as owner_policies (private then shared), so it is
+        // structurally aligned to the (private then shared) owner order the planning session
+        // consumes; nonzero for a protected owner (bound checkpoint session).
+        std::vector<std::uint8_t> protected_owner_flags;
         std::vector<MaterializationCheckpointPolicy> checkpoint_policies;
         std::vector<PlanningOwnerId> recency_owner_ids;
         candidate_inputs.reserve(candidates.size());
@@ -2948,6 +2952,10 @@ private:
                     .last_hit_epoch           = owner_recency_epoch(entry),
                     .private_retention_weight = private_retention_weight(entry.retention),
                 });
+                // Only a bound checkpoint session (LiveSession) is protected; a shared prefix is
+                // never in this private loop.
+                protected_owner_flags.push_back(
+                    entry.retention == RetentionClass::LiveSession ? 1 : 0);
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
                 if (!is_evictable_shared_owner(slot)) {
@@ -2984,6 +2992,8 @@ private:
                     .private_retention_weight = 0,
                     .explicit_shared_credit   = entry.explicit_credit,
                 });
+                // A shared prefix is SharedStable, never a bound checkpoint session.
+                protected_owner_flags.push_back(0);
                 checkpoint_policies.push_back(MaterializationCheckpointPolicy{
                     .owner              = owner,
                     .checkpoint         = entry.summary.checkpoint.ref,
@@ -3013,6 +3023,7 @@ private:
                 .owner_policy      = owner_policies,
                 .checkpoint_policy = checkpoint_policies,
                 .recency_owner_ids = recency_owner_ids,
+                .protected_owner_flags = protected_owner_flags,
             };
         };
 

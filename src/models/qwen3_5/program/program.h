@@ -1082,7 +1082,8 @@ public:
                             std::span<const runtime::PlanningOwnerId> private_owner_ids,
                             std::span<const SharedPrefixHandle* const> shared_owners,
                             std::span<const runtime::PlanningOwnerId> shared_owner_ids,
-                            std::span<const runtime::PlanningOwnerId> recency_order);
+                            std::span<const runtime::PlanningOwnerId> recency_order,
+                            std::span<const std::uint8_t> protected_owner_flags = {});
     [[nodiscard]] runtime::PrefillWork
     shared_capture_split_prefill_work(const AdmissionCandidate& candidate,
                                       const PreparedPrompt& prompt,

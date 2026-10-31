@@ -2061,9 +2061,9 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	    if (!cache.device_state_slots) {
 	        cache.device_state_slots = max_concurrency + sessions;
 	    }
-	    // Clear the intent fields: the plan holds only effective values.
-	    cache.checkpoint_sessions.reset();
-	    cache.checkpoint_context.reset();
+		// Keep the intent fields: the plan carries the effective capacity it derived, and the
+		// checkpoint-session intent is preserved so the pressure planner can protect the reserved
+		// bound sessions (and a --checkpoint-trace can report them).
 	}
 	
 void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private_capacity,

@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/contract/grammar_masks.h"
 #include "runtime/contract/mtp_adaptive.h"
+#include "runtime/engine/context_cache/materialization_planner.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "core/arena.h"
@@ -2060,6 +2061,9 @@ struct PressurePlanningSessionImpl {
         const SharedPrefixHandle* shared_handle  = nullptr;
         runtime::PlanningOwnerId id;
         bool shared = false;
+        // A protected owner (bound checkpoint session) the escape-hatch ladder must never
+        // sacrifice; it carries the sentinel recency rank and is excluded from ranked_owner_count_.
+        bool protected_ = false;
     };
 
     struct PhysicalCandidateBinding {
@@ -2137,7 +2141,8 @@ struct PressurePlanningSessionImpl {
         std::span<const runtime::PlanningOwnerId> private_owner_ids,
         std::span<const SharedPrefixHandle* const> shared_owners,
         std::span<const runtime::PlanningOwnerId> shared_owner_ids,
-        std::span<const runtime::PlanningOwnerId> recency_order);
+        std::span<const runtime::PlanningOwnerId> recency_order,
+        std::span<const std::uint8_t> protected_owner_flags = {});
     ~PressurePlanningSessionImpl() noexcept;
 
     // Full eviction of an owner is reachable from incremental enumeration only inside the LRU tail
@@ -2149,6 +2154,8 @@ struct PressurePlanningSessionImpl {
     [[nodiscard]] bool owner_eviction_licensed(std::uint32_t owner_index) const {
         if (owner_index >= recency_rank_.size() || eviction_licence_count_ == 0) { return false; }
         const std::int32_t rank = recency_rank_[owner_index];
+        // A protected owner carries the sentinel rank and is never licensed for full eviction.
+        if (rank == runtime::kProtectedOwnerRecencyRank) { return false; }
         if (rank < 0) { return true; }
         return static_cast<std::uint32_t>(rank) >= ranked_owner_count_ - eviction_licence_count_ &&
                std::find(licence_spared_ranks_.begin(), licence_spared_ranks_.end(),
@@ -2261,6 +2268,9 @@ struct PressurePlanningSessionImpl {
     // Parallel to `owners`; recency rank in the caller's order over private and shared owners
     // (0 = most recently hit or published), or -1 for an owner left out of it. Orders the
     // escape-hatch sacrifice: the oldest ranked owner (highest rank) gives up its host copy first.
+    // A protected owner (bound checkpoint session) carries the sentinel
+    // runtime::kProtectedOwnerRecencyRank, never enters the sacrifice tail, and is excluded from
+    // ranked_owner_count_ (which counts only unprotected ranked owners).
     std::vector<std::int32_t> recency_rank_;
     // A caller that passes no recency order keeps the economic search alone: no demote-to-host
     // preserve outcomes, and full eviction stays reachable for every owner.

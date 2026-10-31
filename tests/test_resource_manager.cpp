@@ -596,7 +596,8 @@ public:
                                 std::span<const PlanningOwnerId> private_owner_ids,
                                 std::span<const FakeSharedPrefixHandle* const> shared_owners,
                                 std::span<const PlanningOwnerId> shared_owner_ids,
-                                std::span<const PlanningOwnerId> recency_order);
+                                std::span<const PlanningOwnerId> recency_order,
+                                std::span<const std::uint8_t> protected_owner_flags = {});
 
     FakePressurePlanningSession(FakePressurePlanningSession&&) noexcept            = default;
     FakePressurePlanningSession& operator=(FakePressurePlanningSession&&) noexcept = default;
@@ -620,6 +621,11 @@ public:
     value_rank_order(PlanningCandidateId candidate, std::uint32_t sacrifice_oldest);
     void set_eviction_licence(std::uint32_t oldest_licensed,
                               std::span<const std::uint32_t> spared_ranks = {});
+    // Public view of the private LRU-tail eviction licence, so tests can assert which owners a
+    // rung is allowed to fully evict (protected owners are never licensed).
+    [[nodiscard]] bool eviction_licensed(std::uint32_t owner_index) const {
+        return owner_eviction_licensed(owner_index);
+    }
     struct Cursor;
     [[nodiscard]] FakePressureTargetHandle maximal_target(PlanningCandidateId candidate);
     [[nodiscard]] Cursor begin_construction(FakePressureTargetHandle target, bool restore = false);
@@ -655,6 +661,7 @@ private:
         const FakeSharedPrefixHandle* shared_handle  = nullptr;
         PlanningOwnerId id;
         bool shared = false;
+        bool protected_ = false;
     };
 
     struct Target {
@@ -851,7 +858,8 @@ public:
                             std::span<const PlanningOwnerId> private_owner_ids,
                             std::span<const FakeSharedPrefixHandle* const> shared_owners,
                             std::span<const PlanningOwnerId> shared_owner_ids,
-                            std::span<const PlanningOwnerId> recency_order);
+                            std::span<const PlanningOwnerId> recency_order,
+                            std::span<const std::uint8_t> protected_owner_flags = {});
 
     [[nodiscard]] PrefillWork
     shared_capture_split_prefill_work(const FakeAdmissionCandidate& candidate,
@@ -1413,7 +1421,8 @@ FakePressurePlanningSession::FakePressurePlanningSession(
     std::span<const PlanningOwnerId> private_owner_ids,
     std::span<const FakeSharedPrefixHandle* const> shared_owners,
     std::span<const PlanningOwnerId> shared_owner_ids,
-    std::span<const PlanningOwnerId> recency_order)
+	    std::span<const PlanningOwnerId> recency_order,
+		std::span<const std::uint8_t> protected_owner_flags)
     : program_(&program), revision_(program.resource_revision()) {
     require(!candidates.empty() && candidates.size() == candidate_ids.size(),
             "fake pressure session has no candidate identity");
@@ -1423,26 +1432,46 @@ FakePressurePlanningSession::FakePressurePlanningSession(
     candidates_.assign(candidates.begin(), candidates.end());
     candidate_ids_.assign(candidate_ids.begin(), candidate_ids.end());
     for (std::size_t index = 0; index < private_owners.size(); ++index) {
-        owners_.push_back(Owner{.private_handle = private_owners[index],
-                                .id             = private_owner_ids[index],
-                                .shared         = false});
+        owners_.push_back(Owner{
+            .private_handle = private_owners[index],
+            .id             = private_owner_ids[index],
+            .shared         = false,
+            .protected_     = protected_owner_flags.empty()
+                                 ? false
+                                 : static_cast<bool>(protected_owner_flags[index]),
+        });
     }
     for (std::size_t index = 0; index < shared_owners.size(); ++index) {
         owners_.push_back(Owner{
-            .shared_handle = shared_owners[index], .id = shared_owner_ids[index], .shared = true});
+            .shared_handle = shared_owners[index],
+            .id            = shared_owner_ids[index],
+            .shared        = true,
+            .protected_    =
+                protected_owner_flags.empty()
+                    ? false
+                    : static_cast<bool>(protected_owner_flags[private_owners.size() + index]),
+        });
     }
     std::sort(owners_.begin(), owners_.end(),
               [](const Owner& left, const Owner& right) { return left.id.value < right.id.value; });
     recency_rank_.assign(owners_.size(), -1);
-    // `recency_order` is most-recent-first (like the real
-    // rank_owners_by_recency), so its index is the recency rank (0 = most recent) that
-    // orders the ladder sacrifice.
-    for (std::size_t index = 0; index < owners_.size(); ++index) {
-        const auto found = std::find(recency_order.begin(), recency_order.end(), owners_[index].id);
-        if (found != recency_order.end()) {
-            recency_rank_[index] = static_cast<std::int32_t>(found - recency_order.begin());
-            ++ranked_owner_count_;
+    // `recency_order` is most-recent-first (like the real rank_owners_by_recency). Unprotected
+    // owners are re-ranked contiguously in that order (0 = most recent) so the ladder tail is a
+    // contiguous suffix of them only; protected owners get the sentinel rank and are skipped, so
+    // an unprotected owner's rank is never inflated by a protected owner preceding it.
+    std::int32_t next_unprotected_rank = 0;
+    for (const auto& ranked_id : recency_order) {
+        const auto found_owner = std::find_if(
+            owners_.begin(), owners_.end(),
+            [&ranked_id](const Owner& owner) { return owner.id == ranked_id; });
+        if (found_owner == owners_.end()) { continue; }
+        const std::size_t index = static_cast<std::size_t>(found_owner - owners_.begin());
+        if (owners_[index].protected_) {
+            recency_rank_[index] = ninfer::runtime::kProtectedOwnerRecencyRank;
+            continue;
         }
+        recency_rank_[index] = next_unprotected_rank++;
+        ++ranked_owner_count_;
     }
     program.observed_recency_ids.clear();
     for (const PlanningOwnerId ranked : recency_order) {
@@ -1574,6 +1603,8 @@ FakePressurePlanningSession::root_maximal_target(PlanningCandidateId candidate) 
         .root_maximal    = true,
     };
     for (std::size_t index = 0; index < owners_.size(); ++index) {
+        // The clear-all root is the last-resort liveness backstop: it evicts every owner,
+        // including protected checkpoint sessions (mirrors the real root_maximal_target).
         maximal.choices[index] = static_cast<std::uint16_t>(options_[selected][index].size());
     }
     auto found = std::find_if(targets_.begin(), targets_.end(),
@@ -1630,6 +1661,7 @@ void FakePressurePlanningSession::set_eviction_licence(
 bool FakePressurePlanningSession::owner_eviction_licensed(std::uint32_t owner_index) const {
     if (owner_index >= recency_rank_.size() || eviction_licence_count_ == 0) { return false; }
     const std::int32_t rank = recency_rank_[owner_index];
+    if (rank == ninfer::runtime::kProtectedOwnerRecencyRank) { return false; }
     if (rank < 0) { return true; }
     return static_cast<std::uint32_t>(rank) >= ranked_owner_count_ - eviction_licence_count_ &&
            std::find(licence_spared_ranks_.begin(), licence_spared_ranks_.end(),
@@ -1663,7 +1695,9 @@ FakePressureTargetHandle FakePressurePlanningSession::recency_maximal_target(
         // other owner as it is, and demotes a kept private owner when a non-evict (demote) outcome
         // exists. Keeping is choice 0: whether the sacrifice frees enough is what adoption
         // decides.
-        const bool in_tail = rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count;
+        const bool protected_owner = rank == ninfer::runtime::kProtectedOwnerRecencyRank;
+        const bool in_tail =
+            !protected_owner && (rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count);
         const bool spared  = in_tail && rank >= 0 &&
                              std::find(spared_ranks.begin(), spared_ranks.end(),
                                        static_cast<std::uint32_t>(rank)) != spared_ranks.end();
@@ -2155,10 +2189,11 @@ FakeProgram::begin_pressure_planning(std::span<const FakeAdmissionCandidate* con
                                      std::span<const PlanningOwnerId> private_owner_ids,
                                      std::span<const FakeSharedPrefixHandle* const> shared_owners,
                                      std::span<const PlanningOwnerId> shared_owner_ids,
-                                     std::span<const PlanningOwnerId> recency_order) {
+                                     std::span<const PlanningOwnerId> recency_order,
+                                     std::span<const std::uint8_t> protected_owner_flags) {
     return FakePressurePlanningSession(*this, candidates, candidate_ids, private_owners,
                                        private_owner_ids, shared_owners, shared_owner_ids,
-                                       recency_order);
+                                       recency_order, protected_owner_flags);
 }
 
 struct FakeModelContract {
@@ -3518,6 +3553,84 @@ void test_incremental_eviction_is_licensed_by_the_lru_tail() {
     require(!eviction_offered_without_licence[0] && !eviction_offered_without_licence[1],
             "an unlicensed admission still reached incremental eviction");
 }
+
+void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
+    // A bound checkpoint session is a protected owner (sentinel recency rank). When an
+    // unprotected owner can cover the eviction licence, the protected owner must never be
+    // sacrificed: it is excluded from the ranked count and from the licensed LRU tail.
+    FakeProgram program;
+    program.private_pressure_alternatives = 1;
+    std::array<FakeContinuationHandle, 2> handles{FakeContinuationHandle(1, 0),
+                                                  FakeContinuationHandle(2, 0)};
+    std::array<const FakeContinuationHandle*, 2> private_owners{&handles[0], &handles[1]};
+    std::array<PlanningOwnerId, 2> private_owner_ids{PlanningOwnerId{.value = 0},
+                                                     PlanningOwnerId{.value = 1}};
+    // Owner 0 is the most recently hit, owner 1 the oldest. Owner 1 is the protected
+    // checkpoint session; owner 0 is the unprotected owner that can cover the deficit.
+    std::array<PlanningOwnerId, 2> recency_order{PlanningOwnerId{.value = 0},
+                                                 PlanningOwnerId{.value = 1}};
+    std::array<std::uint8_t, 2> protected_owner_flags{0, 1};
+    FakeAdmissionCandidate candidate;
+    const std::array<const FakeAdmissionCandidate*, 1> candidates{&candidate};
+    const std::array<PlanningCandidateId, 1> candidate_ids{PlanningCandidateId{.value = 0}};
+    auto session = program.begin_pressure_planning(candidates, candidate_ids, private_owners,
+                                                   private_owner_ids, {}, {}, recency_order,
+                                                   protected_owner_flags);
+
+    session.set_eviction_licence(1); // one owner may be fully evicted
+    // The unprotected owner (index 0) is licensed for eviction; the protected checkpoint
+    // session (index 1) is spared even though it sits at the oldest recency position.
+    require(session.eviction_licensed(0),
+            "the unprotected owner that covers the deficit must stay evictable");
+    require(!session.eviction_licensed(1),
+            "a protected owner must never be sacrificed while an unprotected owner can cover");
+
+    // Rank-inflation counterexample: a protected owner (id=1) is MORE recent than an
+    // unprotected one (id=0). Ranks must be contiguous over the *unprotected* owners only, so a
+    // protected owner preceding an unprotected one must not inflate the latter's rank.
+    {
+        FakeProgram program2;
+        program2.private_pressure_alternatives = 1;
+        std::array<FakeContinuationHandle, 3> handles2{
+            FakeContinuationHandle(1, 0), FakeContinuationHandle(2, 0),
+            FakeContinuationHandle(3, 0)};
+        std::array<const FakeContinuationHandle*, 3> private_owners2{
+            &handles2[0], &handles2[1], &handles2[2]};
+        std::array<PlanningOwnerId, 3> private_owner_ids2{PlanningOwnerId{.value = 0},
+                                                           PlanningOwnerId{.value = 1},
+                                                           PlanningOwnerId{.value = 2}};
+        // Recency: id=1 (protected) most recent, then id=0, then id=2 (oldest).
+        std::array<PlanningOwnerId, 3> recency_order2{PlanningOwnerId{.value = 1},
+                                                      PlanningOwnerId{.value = 0},
+                                                      PlanningOwnerId{.value = 2}};
+        std::array<std::uint8_t, 3> protected_owner_flags2{0, 1, 0};
+        FakeAdmissionCandidate candidate2;
+        const std::array<const FakeAdmissionCandidate*, 1> candidates2{&candidate2};
+        const std::array<PlanningCandidateId, 1> candidate_ids2{PlanningCandidateId{.value = 0}};
+        auto session2 = program2.begin_pressure_planning(
+            candidates2, candidate_ids2, private_owners2, private_owner_ids2, {}, {},
+            recency_order2, protected_owner_flags2);
+
+        // Contiguous ranks over the unprotected owners: id=0 -> 0, id=2 -> 1 (id=1 protected).
+        // A licence of 1 evicts ONLY the oldest unprotected owner (id=2); the more-recent
+        // unprotected owner (id=0) and the protected owner (id=1) stay.
+        session2.set_eviction_licence(1);
+        require(!session2.eviction_licensed(0),
+                "a more-recent unprotected owner must not be inflated into the sacrifice tail");
+        require(!session2.eviction_licensed(1), "the protected owner must stay spared");
+        require(session2.eviction_licensed(2),
+                "the oldest unprotected owner must be licensed for eviction");
+
+        // A licence of 2 evicts both unprotected owners; the protected owner is still spared.
+        session2.set_eviction_licence(2);
+        require(session2.eviction_licensed(0),
+                "with a larger licence the more-recent unprotected owner becomes evictable");
+        require(!session2.eviction_licensed(1),
+                "the protected owner stays spared even under a full licence");
+        require(session2.eviction_licensed(2), "the oldest unprotected owner stays evictable");
+    }
+}
+	
 
 void test_escape_hatch_sacrifices_oldest_first_and_demotes_the_rest() {
     // Three catalogued private owners published in the order a, b, c, so their recency ranks are
@@ -6110,6 +6223,8 @@ int main() {
              test_publication_counts_as_recency_for_the_ladder);
     run_test("incremental eviction is LRU-licensed",
              test_incremental_eviction_is_licensed_by_the_lru_tail);
+    run_test("protected owner is not sacrificed when an unprotected owner covers",
+             test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers);
     run_test("escape hatch sacrifices oldest first and demotes the rest",
              test_escape_hatch_sacrifices_oldest_first_and_demotes_the_rest);
     run_test("escape hatch ranks shared prefixes with private owners",
