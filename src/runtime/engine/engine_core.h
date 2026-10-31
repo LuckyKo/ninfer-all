@@ -959,6 +959,12 @@ private:
             ++snapshot.running_requests;
             if (slots_[lane]->is_prefilling() && !slots_[lane]->capture_pending) {
                 ++snapshot.prefilling_requests;
+                if (slots_[lane]->admitted_begin) {
+                    const BeginSummary& b = *slots_[lane]->admitted_begin;
+                    snapshot.active_prefill_total_tokens     += b.prompt_tokens;
+                    snapshot.active_prefill_processed_tokens += b.reused_prompt_tokens
+                        + slots_[lane]->computed_prompt_tokens;
+                }
             }
             if (slots_[lane]->is_decode_ready()) { ++snapshot.decode_ready_requests; }
             if (slots_[lane]->capture_pending) { ++snapshot.capture_pending_requests; }
