@@ -3,7 +3,9 @@
 #include "core/dtype.h"
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -279,11 +281,29 @@ const HostKVPageLayout* HostKVArena::layout_for(const KVPageGeometry& geometry) 
     return layout == layouts_.end() ? nullptr : &*layout;
 }
 
-std::optional<std::size_t> HostKVArena::find_free_extent(std::size_t bytes) const noexcept {
-    for (std::size_t index = 0; index < free_extents_.size(); ++index) {
-        if (free_extents_[index].bytes >= bytes) { return index; }
+std::optional<std::size_t>
+HostKVArena::find_best_fit_extent(std::span<const FreeExtent> extents, std::size_t bytes) noexcept {
+    std::optional<std::size_t> best;
+    for (std::size_t index = 0; index < extents.size(); ++index) {
+        const std::size_t size = extents[index].bytes;
+        if (size >= bytes && (!best || size < extents[*best].bytes)) { best = index; }
     }
-    return std::nullopt;
+    return best;
+}
+
+std::optional<std::size_t> HostKVArena::find_free_extent(std::size_t bytes) const noexcept {
+    return find_best_fit_extent(free_extents_, bytes);
+}
+
+std::size_t HostKVArena::largest_free_extent() const noexcept {
+    if (scan_revision_ != revision_) {
+        largest_free_ = 0;
+        for (const FreeExtent& extent : free_extents_) {
+            largest_free_ = std::max(largest_free_, extent.bytes);
+        }
+        scan_revision_ = revision_;
+    }
+    return largest_free_;
 }
 
 bool HostKVArena::can_allocate(const HostKVPageLayout& layout, std::uint32_t pages) const noexcept {
@@ -302,8 +322,27 @@ std::optional<HostKVAllocation> HostKVArena::allocate(const HostKVPageLayout& la
         return std::nullopt;
     }
     const std::size_t bytes = layout.page_stride * static_cast<std::size_t>(pages);
-    const std::optional<std::size_t> free_index = find_free_extent(bytes);
-    if (!free_index) { return std::nullopt; }
+    std::optional<std::size_t> free_index = find_free_extent(bytes);
+    if (!free_index) {
+        // Denied even though the free total suffices: the request outgrew every single gap.
+        if (free_bytes() >= bytes) {
+            fragmentation_demand_bytes_ = std::max(fragmentation_demand_bytes_, bytes);
+            // Consolidate free space and retry: the denial itself is the fragmentation signal.
+            constexpr std::size_t kMaxCompactionMoveBytes = 2 * 1024 * 1024 * 1024;
+            if (auto plan = plan_compaction(bytes, kMaxCompactionMoveBytes)) {
+                std::cerr << "  [compact] demand=" << bytes / (1024*1024) << " MiB moves=" << plan->size()
+                          << " plan_ok" << std::endl;
+                apply_compaction(*plan);
+                clear_fragmentation_demand();
+                free_index = find_free_extent(bytes);
+                std::cerr << "  [compact] retry " << (free_index ? "ok" : "fail") << std::endl;
+            } else {
+                std::cerr << "  [compact] demand=" << bytes / (1024*1024) << " MiB plan_rejected (largest_free="
+                          << largest_free_extent() / (1024*1024) << " MiB)" << std::endl;
+            }
+        }
+        if (!free_index) { return std::nullopt; }
+    }
 
     const std::uint32_t descriptor_index = take_descriptor();
     if (descriptor_index == std::numeric_limits<std::uint32_t>::max()) { return std::nullopt; }
@@ -384,14 +423,15 @@ std::optional<HostKVAllocationRecipe> HostKVArena::plan_after_releases(
         }
         const std::size_t bytes =
             request.layout->page_stride * static_cast<std::size_t>(request.pages);
-        const auto extent =
-            std::find_if(simulated.begin(), simulated.end(),
-                         [&](const FreeExtent& free) { return free.bytes >= bytes; });
-        if (extent == simulated.end()) { return std::nullopt; }
-        const std::size_t offset = extent->offset;
-        extent->offset += bytes;
-        extent->bytes -= bytes;
-        if (extent->bytes == 0) { simulated.erase(extent); }
+        const std::optional<std::size_t> extent_index = find_best_fit_extent(simulated, bytes);
+        if (!extent_index) { return std::nullopt; }
+        FreeExtent& extent = simulated[*extent_index];
+        const std::size_t offset = extent.offset;
+        extent.offset += bytes;
+        extent.bytes -= bytes;
+        if (extent.bytes == 0) {
+            simulated.erase(simulated.begin() + static_cast<std::ptrdiff_t>(*extent_index));
+        }
         recipe.targets_.push_back(HostKVAllocationRecipe::Target{
             .layout = *layout_index,
             .pages  = request.pages,
@@ -500,13 +540,14 @@ bool HostKVArena::can_allocate_after_suballocation_releases(
         }
         const std::size_t bytes =
             request.layout->page_stride * static_cast<std::size_t>(request.pages);
-        const auto extent =
-            std::find_if(simulated.begin(), simulated.end(),
-                         [&](const FreeExtent& free) { return free.bytes >= bytes; });
-        if (extent == simulated.end()) { return false; }
-        extent->offset += bytes;
-        extent->bytes -= bytes;
-        if (extent->bytes == 0) { simulated.erase(extent); }
+        const std::optional<std::size_t> extent_index = find_best_fit_extent(simulated, bytes);
+        if (!extent_index) { return false; }
+        FreeExtent& extent = simulated[*extent_index];
+        extent.offset += bytes;
+        extent.bytes -= bytes;
+        if (extent.bytes == 0) {
+            simulated.erase(simulated.begin() + static_cast<std::ptrdiff_t>(*extent_index));
+        }
     }
     return true;
 }
@@ -559,6 +600,204 @@ bool HostKVArena::apply_recipe(HostKVAllocationRecipe&& recipe,
     recipe.releases_.clear();
     recipe.targets_.clear();
     return true;
+}
+
+std::optional<std::vector<HostKVArena::Move>>
+HostKVArena::plan_compaction(std::size_t need_bytes, std::size_t max_moved_bytes) const {
+    if (need_bytes == 0) { return std::vector<Move>{}; }
+    if (free_bytes() < need_bytes) { return std::nullopt; }
+
+    struct Interval {
+        std::size_t offset    = 0;
+        std::size_t bytes     = 0;
+        std::uint32_t descriptor = 0;
+        bool live             = false;
+    };
+
+    std::vector<std::pair<std::size_t, std::uint32_t>> live;
+    live.reserve(descriptors_.size());
+    for (std::size_t index = 0; index < descriptors_.size(); ++index) {
+        if (descriptors_[index].active) {
+            live.emplace_back(descriptors_[index].offset, static_cast<std::uint32_t>(index));
+        }
+    }
+    std::sort(live.begin(), live.end());
+
+    // Live runs and free extents tile the arena; merge them into one offset-sorted list.
+    std::vector<Interval> merged;
+    merged.reserve(live.size() + free_extents_.size());
+    for (std::size_t i = 0, j = 0; i < live.size() || j < free_extents_.size();) {
+        if (j == free_extents_.size() ||
+            (i < live.size() && live[i].first < free_extents_[j].offset)) {
+            const std::uint32_t descriptor = live[i].second;
+            merged.push_back(Interval{descriptors_[descriptor].offset,
+                                      descriptors_[descriptor].bytes, descriptor, true});
+            ++i;
+        } else {
+            merged.push_back(Interval{free_extents_[j].offset, free_extents_[j].bytes, 0, false});
+            ++j;
+        }
+    }
+
+    const std::size_t n = merged.size();
+    std::vector<std::size_t> live_prefix(n + 1, 0), free_prefix(n + 1, 0);
+    for (std::size_t index = 0; index < n; ++index) {
+        live_prefix[index + 1] = live_prefix[index] + (merged[index].live ? merged[index].bytes : 0);
+        free_prefix[index + 1] = free_prefix[index] + (!merged[index].live ? merged[index].bytes : 0);
+    }
+
+    // Two-pointer: for each `lo` the minimal `hi` with free(lo..hi) >= need; keep the
+    // window with the least live bytes. Windows are contiguous subsequences, so a live
+    // run never straddles a window edge.
+    std::optional<std::pair<std::size_t, std::size_t>> best;
+    std::size_t best_cost = 0;
+    std::size_t hi        = 0;
+    for (std::size_t lo = 0; lo < n; ++lo) {
+        if (hi < lo) { hi = lo; }
+        while (hi < n && free_prefix[hi + 1] - free_prefix[lo] < need_bytes) { ++hi; }
+        if (hi == n) { break; }
+        const std::size_t cost = live_prefix[hi + 1] - live_prefix[lo];
+        if (!best || cost < best_cost) {
+            best    = {lo, hi};
+            best_cost = cost;
+        }
+    }
+    if (!best || best_cost > max_moved_bytes) { return std::nullopt; }
+
+    // Left-pack: every live run in the window slides to the cursor; the window's free
+    // space collects contiguously at its right end.
+    std::vector<Move> plan;
+    std::size_t cursor = merged[best->first].offset;
+    for (std::size_t index = best->first; index <= best->second; ++index) {
+        if (!merged[index].live) { continue; }
+        plan.push_back(Move{merged[index].descriptor, cursor});
+        cursor += merged[index].bytes;
+    }
+    return plan;
+}
+
+std::size_t HostKVArena::apply_compaction(std::span<const Move> plan) noexcept {
+    if (plan.empty()) { return 0; }
+    if (plan.size() > descriptors_.size() || backing_ == nullptr) { return 0; }
+
+    // Validate before the first mutation; a failed check declines without touching the arena.
+    for (std::size_t index = 0; index < plan.size(); ++index) {
+        const Move& move = plan[index];
+        if (move.descriptor >= descriptors_.size()) { return 0; }
+        const Descriptor& source = descriptors_[move.descriptor];
+        if (!source.active) { return 0; }
+        // Arena invariant: every extent boundary is 256-aligned; assert, don't recompute.
+        if (move.target_offset & (kHostKVAlignment - 1)) { return 0; }
+        if (move.target_offset > capacity_bytes_ - source.bytes) { return 0; }
+        // Left-pack property: destinations never slide right; the memmove safety proof
+        // (a group's destination cannot clobber a later group's source) relies on it.
+        if (move.target_offset > source.offset) { return 0; }
+        if (index > 0) {
+            const Move& previous = plan[index - 1];
+            const std::size_t previous_end =
+                previous.target_offset + descriptors_[previous.descriptor].bytes;
+            if (move.target_offset < previous_end) { return 0; }
+            // Plan order is source-offset order; a regression means a duplicated source.
+            if (source.offset <= descriptors_[previous.descriptor].offset) { return 0; }
+        }
+    }
+
+    std::vector<std::pair<std::size_t, std::size_t>> active;
+    active.reserve(descriptors_.size());
+    for (std::size_t index = 0; index < descriptors_.size(); ++index) {
+        if (descriptors_[index].active) {
+            active.emplace_back(descriptors_[index].offset,
+                                descriptors_[index].offset + descriptors_[index].bytes);
+        }
+    }
+    std::sort(active.begin(), active.end());
+    std::vector<std::size_t> source_offsets;
+    source_offsets.reserve(plan.size());
+    for (const Move& move : plan) { source_offsets.push_back(descriptors_[move.descriptor].offset); }
+    // Targets and live intervals are both offset-ascending, so the scan pointer only moves
+    // forward; `source_offsets` is sorted (plan order is source-offset order).
+    std::size_t candidate = 0;
+    for (std::size_t index = 0; index < plan.size(); ++index) {
+        const Move& move = plan[index];
+        const std::size_t target_end = move.target_offset + descriptors_[move.descriptor].bytes;
+        while (candidate < active.size() && active[candidate].second <= move.target_offset) {
+            ++candidate;
+        }
+        for (std::size_t overlapping = candidate;
+             overlapping < active.size() && active[overlapping].first < target_end;
+             ++overlapping) {
+            // Only the plan's own sources may sit under a destination; any other live
+            // interval would be clobbered by the move.
+            if (!std::binary_search(source_offsets.begin(), source_offsets.end(),
+                                    active[overlapping].first)) {
+                return 0;
+            }
+        }
+    }
+
+    std::byte* base = static_cast<std::byte*>(backing_->data());
+    std::size_t moved_bytes = 0;
+    std::size_t index       = 0;
+    while (index < plan.size()) {
+        // Group the maximal run (contiguous sources, contiguous destinations) so each run
+        // is one memmove; the only possible overlap is the run with itself.
+        std::size_t end = index + 1;
+        while (end < plan.size()) {
+            const Move& previous = plan[end - 1];
+            const Move& next     = plan[end];
+            const std::size_t previous_source_end =
+                descriptors_[previous.descriptor].offset +
+                descriptors_[previous.descriptor].bytes;
+            if (descriptors_[next.descriptor].offset == previous_source_end &&
+                next.target_offset ==
+                    previous.target_offset + descriptors_[previous.descriptor].bytes) {
+                ++end;
+            } else {
+                break;
+            }
+        }
+        const Move& head = plan[index];
+        const std::size_t group_source = descriptors_[head.descriptor].offset;
+        std::size_t group_bytes       = 0;
+        for (std::size_t member = index; member < end; ++member) {
+            group_bytes += descriptors_[plan[member].descriptor].bytes;
+        }
+        if (head.target_offset != group_source) {
+            std::memmove(base + head.target_offset, base + group_source, group_bytes);
+            moved_bytes += group_bytes;
+        }
+        for (std::size_t member = index; member < end; ++member) {
+            descriptors_[plan[member].descriptor].offset = plan[member].target_offset;
+        }
+        index = end;
+    }
+
+    // Rebuild the free list as the complement of the tiled live intervals: disjoint and
+    // non-adjacent by construction, no incremental bookkeeping.
+    std::vector<std::size_t> active_order;
+    active_order.reserve(descriptors_.size());
+    for (std::size_t descriptor = 0; descriptor < descriptors_.size(); ++descriptor) {
+        if (descriptors_[descriptor].active) { active_order.push_back(descriptor); }
+    }
+    std::sort(active_order.begin(), active_order.end(), [this](std::size_t a, std::size_t b) {
+        return descriptors_[a].offset < descriptors_[b].offset;
+    });
+    std::vector<FreeExtent> rebuilt;
+    rebuilt.reserve(active_order.size() + 1);
+    std::size_t cursor = 0;
+    for (std::size_t descriptor : active_order) {
+        const Descriptor& entry = descriptors_[descriptor];
+        if (entry.offset < cursor) { std::terminate(); }
+        if (entry.offset > cursor) {
+            rebuilt.push_back(FreeExtent{cursor, entry.offset - cursor});
+        }
+        cursor = entry.offset + entry.bytes;
+    }
+    if (cursor > capacity_bytes_) { std::terminate(); }
+    if (cursor < capacity_bytes_) { rebuilt.push_back(FreeExtent{cursor, capacity_bytes_ - cursor}); }
+    free_extents_ = std::move(rebuilt);
+    bump_revision();
+    return moved_bytes;
 }
 
 std::pair<HostKVAllocation, HostKVAllocation> HostKVArena::split(HostKVAllocation&& allocation,
