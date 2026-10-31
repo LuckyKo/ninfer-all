@@ -470,9 +470,12 @@ void HttpServer::run_stats_reporter() {
                 previous[id] = Previous{&service, current, now};
                 return;
             }
-            const ThroughputReport report = make_throughput_report(
+            ThroughputReport report = make_throughput_report(
                 found->second.stats, current,
                 std::chrono::duration<double>(now - found->second.time).count());
+            const ninfer::PromptProgress progress = service.active_prefill_progress();
+            report.active_prefill_total_tokens     = progress.total_prompt_tokens;
+            report.active_prefill_processed_tokens = progress.processed_prompt_tokens;
             if (report_has_activity(report)) {
                 // The exact partial interval remains useful to measurement consumers. Pretty
                 // throughput is a fixed-cadence operational record without an irregular tail.

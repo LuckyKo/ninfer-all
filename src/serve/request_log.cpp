@@ -693,7 +693,15 @@ std::string format_throughput(const ThroughputReport& report) {
         host_work_delta(report.previous.host_work, report.current.host_work);
     std::ostringstream out;
     out << "throughput interval=" << std::fixed << std::setprecision(3) << report.interval_seconds
-        << "s prefill=" << std::setprecision(1) << prefill_rate << "tok/s decode=" << decode_rate
+        << "s prefill=" << std::setprecision(1) << prefill_rate << "tok/s";
+    if (report.current.prefilling_requests > 0 && report.active_prefill_total_tokens > 0) {
+        const double pct =
+            static_cast<double>(report.active_prefill_processed_tokens) * 100.0 /
+            static_cast<double>(report.active_prefill_total_tokens);
+        out << " (" << report.active_prefill_processed_tokens << "/"
+            << report.active_prefill_total_tokens << " tok, " << pct << "%)";
+    }
+    out << " decode=" << decode_rate
         << "tok/s running=" << report.current.running_requests
         << " prefilling=" << report.current.prefilling_requests
         << " decode_ready=" << report.current.decode_ready_requests

@@ -264,14 +264,20 @@ void check_preparation_control(Clock::time_point deadline,
 
 class ServiceOutputSink final : public ninfer::OutputSink {
 public:
-    explicit ServiceOutputSink(const StreamSink& sink) : sink_(&sink) {}
+    ServiceOutputSink(const StreamSink& sink, std::mutex& progress_mutex,
+                     ninfer::PromptProgress& progress)
+        : sink_(&sink), progress_mutex_(&progress_mutex), progress_(&progress) {}
 
     void start(ninfer::GenerationStart start) override {
         if (sink_->on_start) { sink_->on_start(start); }
     }
 
-    void progress(ninfer::PromptProgress progress) override {
-        if (sink_->on_progress) { sink_->on_progress(progress); }
+    void progress(ninfer::PromptProgress p) override {
+        {
+            std::lock_guard lock(*progress_mutex_);
+            *progress_ = p;
+        }
+        if (sink_->on_progress) { sink_->on_progress(p); }
     }
 
     void timing(ninfer::GenerationTimingObservation timing) override {
@@ -289,6 +295,8 @@ public:
 
 private:
     const StreamSink* sink_ = nullptr;
+    std::mutex* progress_mutex_ = nullptr;
+    ninfer::PromptProgress* progress_ = nullptr;
 };
 
 } // namespace
@@ -903,7 +911,19 @@ std::string GenerationService::render_prompt(const GenerationRequest& request,
 GenerationOutcome GenerationService::run(PreparedRequest& prepared, const StreamSink* sink,
                                          std::function<bool()> is_cancelled) {
     std::unique_ptr<ServiceOutputSink> output_sink;
-    if (sink != nullptr) { output_sink = std::make_unique<ServiceOutputSink>(*sink); }
+    if (sink != nullptr) {
+        output_sink = std::make_unique<ServiceOutputSink>(*sink, progress_mutex_, active_progress_);
+    }
+    // Clears the progress slot on every exit path (success, exception, early return) so the
+    // stats sampler never shows a completed request's progress. Under concurrent prefill the
+    // slot is last-writer-wins; the guard in format_throughput hides the transient gap.
+    struct ClearProgress {
+        GenerationService* s;
+        ~ClearProgress() {
+            std::lock_guard lock(s->progress_mutex_);
+            s->active_progress_ = {};
+        }
+    } clear_progress{this};
     ninfer::OutputSink* public_sink = output_sink.get();
     ninfer::CancellationView cancellation;
     if (is_cancelled || (sink != nullptr && sink->is_cancelled)) {
@@ -1036,6 +1056,11 @@ void GenerationService::warmup() {
                                 CacheParticipation::Disabled, DeadlinePolicy::UnboundedStartup));
     PreparedRequest prepared = std::move(submit_group(std::move(staged)).front());
     run(prepared, nullptr);
+}
+
+ninfer::PromptProgress GenerationService::active_prefill_progress() const {
+    std::lock_guard lock(progress_mutex_);
+    return active_progress_;
 }
 
 } // namespace ninfer::serve

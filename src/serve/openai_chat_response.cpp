@@ -130,9 +130,15 @@ CompletionTimings progress_timings(std::uint32_t total_tokens, std::uint32_t cac
 
 Json prompt_progress_json(std::uint32_t total, std::uint32_t cached, std::uint32_t processed,
                           std::uint64_t elapsed_ns) {
+    const double pct =
+        total > 0
+            ? std::round(static_cast<double>(processed) * 1000.0 / static_cast<double>(total)) /
+                  10.0
+            : 0.0;
     return Json{{"total", total},
                 {"cache", cached},
                 {"processed", processed},
+                {"pct", pct},
                 {"time_ms", elapsed_ns / 1000000ULL}};
 }
 

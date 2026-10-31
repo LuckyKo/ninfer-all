@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -205,6 +206,10 @@ public:
 
     [[nodiscard]] ninfer::RuntimeStats runtime_stats() const { return engine_->runtime_stats(); }
 
+    // The latest PromptProgress for the active prefill request, updated by the engine thread
+    // as prefill chunks complete. Thread-safe: the stats sampler reads this on a separate thread.
+    [[nodiscard]] ninfer::PromptProgress active_prefill_progress() const;
+
     [[nodiscard]] bool is_available() const { return engine_->is_available(); }
 
     [[nodiscard]] bool has_failed() const { return engine_->has_failed(); }
@@ -347,6 +352,10 @@ private:
     // a flood of counts is rejected before it can occupy the threads generation prepares on.
     std::shared_ptr<RequestCapacity> count_capacity_;
     std::shared_ptr<BranchMemo> branch_memo_;
+    // Latest prefill progress for the active request, updated by the engine thread via
+    // ServiceOutputSink::progress(). The stats sampler reads this on a separate thread.
+    mutable std::mutex progress_mutex_;
+    ninfer::PromptProgress active_progress_;
 };
 
 } // namespace ninfer::serve
