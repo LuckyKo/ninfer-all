@@ -223,6 +223,14 @@ public:
         return capacity_bytes_ - occupied_bytes_;
     }
 
+    // Largest single free gap; O(1) on repeat queries, rescan only after an arena mutation.
+    [[nodiscard]] std::size_t largest_free_extent() const noexcept;
+
+    // Largest allocation denied for lack of a single contiguous gap while free_bytes() sufficed.
+    [[nodiscard]] std::size_t fragmentation_demand_bytes() const noexcept {
+        return fragmentation_demand_bytes_;
+    }
+
     [[nodiscard]] const HostKVPageLayout* layout_for(const KVPageGeometry& geometry) const noexcept;
 
     [[nodiscard]] bool can_allocate(const HostKVPageLayout& layout,
@@ -250,6 +258,20 @@ public:
     [[nodiscard]] HostKVAllocationView writable_view(HostKVAllocation& allocation);
     [[nodiscard]] HostKVAllocationConstView view(const HostKVAllocation& allocation) const;
 
+    // Compaction: left-packs the live runs of the minimum-displacement region into one
+    // contiguous gap. `plan_compaction` simulates; `apply_compaction` validates, then moves.
+    // Both run on the single worker thread; no lock.
+    struct Move {
+        std::uint32_t descriptor  = 0;
+        std::size_t target_offset = 0;
+    };
+
+    [[nodiscard]] std::optional<std::vector<Move>>
+    plan_compaction(std::size_t need_bytes, std::size_t max_moved_bytes) const;
+    std::size_t apply_compaction(std::span<const Move> plan) noexcept;
+
+    void clear_fragmentation_demand() noexcept { fragmentation_demand_bytes_ = 0; }
+
 private:
     friend class HostKVAllocation;
     friend class HostKVAllocationView;
@@ -272,6 +294,10 @@ private:
     [[nodiscard]] std::optional<std::uint32_t>
     find_layout(const HostKVPageLayout& layout) const noexcept;
     [[nodiscard]] std::optional<std::size_t> find_free_extent(std::size_t bytes) const noexcept;
+    // Best fit: the smallest gap that still satisfies `bytes` (first in offset order on ties).
+    // `extents` must be offset-sorted; ties resolve to the earlier offset.
+    [[nodiscard]] static std::optional<std::size_t>
+    find_best_fit_extent(std::span<const FreeExtent> extents, std::size_t bytes) noexcept;
     [[nodiscard]] bool valid_handle(HostKVAllocationHandle handle) const noexcept;
     [[nodiscard]] std::uint32_t take_descriptor() noexcept;
     bool release_descriptor(std::uint32_t descriptor, std::uint32_t generation) noexcept;
@@ -288,6 +314,9 @@ private:
     std::vector<std::uint32_t> free_descriptors_;
     std::vector<FreeExtent> free_extents_;
     std::uint64_t revision_ = 1;
+    std::size_t fragmentation_demand_bytes_ = 0;
+    mutable std::uint64_t scan_revision_ = 0;
+    mutable std::size_t largest_free_ = 0;
 };
 
 } // namespace ninfer
