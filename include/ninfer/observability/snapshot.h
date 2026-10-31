@@ -75,6 +75,10 @@ struct RuntimeStats {
     std::uint64_t shared_prefill_requests   = 0;
     std::uint32_t running_requests          = 0;
     std::uint32_t prefilling_requests       = 0;
+    // Cumulative prompt progress for active prefilling requests (sum across lanes).
+    // Populated by the engine from each slot's admitted_begin and computed_prompt_tokens.
+    std::uint64_t active_prefill_total_tokens     = 0;
+    std::uint64_t active_prefill_processed_tokens = 0;
     std::uint32_t decode_ready_requests     = 0;
     std::uint32_t waiting_requests          = 0;
 
