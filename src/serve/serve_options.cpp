@@ -405,12 +405,14 @@ std::string serve_usage_text(const char* argv0) {
            "                                active lanes (default min(max-concurrency,8))\n"
            "  --host-state-slots N          pinned host checkpoint states (default 8)\n"
            "  --host-kv-mib N               pinned host KV in MiB (default 8192)\n"
-	           "  --checkpoint-sessions N       conversations the engine should be able to\n"
-	           "                                hold checkpoints for (derives host KV bytes,\n"
-	           "                                host state slots and the private-continuation\n"
-	           "                                catalog); requires --checkpoint-context\n"
-	           "  --checkpoint-context M        tokens of KV each checkpointed conversation is\n"
-	           "                                given (rounded up to the 64-token page size)\n"
+           "  --checkpoint-sessions N       conversations the engine should be able to\n"
+           "                                hold checkpoints for (default 4 when --checkpoint-context\n"
+           "                                is given; derives host KV bytes, host state slots,\n"
+           "                                private-continuation catalog, kv capacity and\n"
+           "                                device state slots)\n"
+           "  --checkpoint-context M        tokens of KV each checkpointed conversation is\n"
+           "                                given (default --max-context; rounded up to 64-token\n"
+           "                                page size)\n"
 	           "  --host-cache-mib N            one pinned host RAM ceiling instead of the two\n"
            "                                above: host states for every checkpoint the\n"
            "                                capture path creates (at most half), more\n"
@@ -2166,14 +2168,13 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         }
     }
     if (options.checkpoint_sessions || options.checkpoint_context) {
-	        // The two flags are a pair: N conversations of M tokens each.
-	        if (options.checkpoint_sessions && !options.checkpoint_context) {
-	            throw std::invalid_argument(
-	                "--checkpoint-sessions requires --checkpoint-context: N conversations of M "
-	                "tokens each");
-	        }
+	        // The two flags complement each other: sessions defaults to 4, context defaults to
+	        // --max-context. At least one must be named to engage the checkpoint derivation.
 	        if (options.checkpoint_context && !options.checkpoint_sessions) {
-	            throw std::invalid_argument("--checkpoint-context requires --checkpoint-sessions");
+	            options.checkpoint_sessions = 4;
+	        }
+	        if (options.checkpoint_sessions && !options.checkpoint_context) {
+	            options.checkpoint_context = options.max_context;
 	        }
 	        // Both are whole-tier ceilings; the budget is the one host RAM ceiling.
 	        if (host_cache_budget_explicit) {

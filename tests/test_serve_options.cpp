@@ -2404,21 +2404,23 @@ int main() {
         failures += check(pair.checkpoint_sessions == 4, "checkpoint_sessions not parsed");
         failures += check(pair.checkpoint_context == 128, "checkpoint_context not parsed");
     
-        // Pairing: sessions without context is rejected.
+        // Defaulting: sessions without context succeeds (context defaults to max_context).
         {
-            bool rejected = false;
-            try {
+            const ServeOptions opts =
                 parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4"});
-            } catch (const std::invalid_argument&) { rejected = true; }
-            failures += check(rejected, "--checkpoint-sessions without --checkpoint-context accepted");
+            failures += check(opts.checkpoint_sessions == 4,
+                              "sessions not parsed");
+            failures += check(opts.checkpoint_context.has_value(),
+                              "context not defaulted to max_context");
         }
-        // context without sessions is rejected.
+        // Defaulting: context without sessions succeeds (sessions defaults to 4).
         {
-            bool rejected = false;
-            try {
+            const ServeOptions opts =
                 parse({"ninfer-serve", "model.ninfer", "--checkpoint-context", "128"});
-            } catch (const std::invalid_argument&) { rejected = true; }
-            failures += check(rejected, "--checkpoint-context without --checkpoint-sessions accepted");
+            failures += check(opts.checkpoint_sessions == 4,
+                              "sessions not defaulted to 4");
+            failures += check(opts.checkpoint_context == 128,
+                              "context not parsed");
         }
     
         // Range: sessions must be in [1, 64].
