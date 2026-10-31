@@ -99,9 +99,11 @@ struct ThroughputReport {
     std::uint64_t decode_row_rounds       = 0;
     ninfer::RuntimeStats previous;
     ninfer::RuntimeStats current;
+    std::uint32_t active_prefill_total_tokens     = 0;  // total prompt tokens for the active prefill
+    std::uint32_t active_prefill_processed_tokens = 0;  // cumulative tokens processed so far
 };
 
-RequestLogContext make_request_log_context(std::uint64_t id, std::string protocol,
+	RequestLogContext make_request_log_context(std::uint64_t id, std::string protocol,
                                            const GenerationRequest& request,
                                            const RequestLogMetadata& metadata,
                                            const PreparedRequest& prepared);
