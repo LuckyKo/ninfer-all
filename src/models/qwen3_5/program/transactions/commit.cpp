@@ -667,6 +667,28 @@ FinishResult ProgramImpl::finish(SequenceHandle sequence) noexcept {
     if (has_context_transaction() || pending_transaction_ || !valid_sequence(sequence)) {
         return out;
     }
+    // Compaction needs a quiescent host arena: no unsettled state fork (in-flight state
+    // writes), no unrecorded context-transfer work, and no DiskKV job that can still touch
+    // borrowed host KV bytes. The demand check comes first so the per-request finish path
+    // pays none of the quiescence probes in the common no-fragmentation case.
+    if (host_kv_extents) {
+        auto* arena = host_kv_extents->arena();
+        const std::size_t demand = arena->fragmentation_demand_bytes();
+        if (demand > 0 && !has_unsettled_state_fork() && context_completion_.ready() &&
+            (!disk_kv || disk_kv->idle())) {
+            constexpr std::size_t kMaxCompactionMoveBytes = 2 * 1024 * 1024 * 1024;
+            try {
+                if (auto plan = arena->plan_compaction(demand, kMaxCompactionMoveBytes)) {
+                    (void)arena->apply_compaction(*plan);
+                }
+            } catch (...) {
+                // Planning allocates; in this noexcept path a throw declines the compaction.
+            }
+            // Cleared on every outcome so a permanently unsatisfiable configuration does
+            // not re-trigger the scan on every request.
+            arena->clear_fragmentation_demand();
+        }
+    }
     const std::uint32_t lane               = ContractAccess::lane(sequence).value;
     RequestControl& request                = requests[lane];
     SequenceState& state                   = active_sequence(lane);

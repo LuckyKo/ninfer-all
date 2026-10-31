@@ -2390,5 +2390,120 @@ int main() {
     }
     failures += launch_configuration_tests();
 
+    // --- --checkpoint-sessions / --checkpoint-context ---
+    {
+        // Defaults unchanged: without the flags, checkpoint_sessions is nullopt.
+        const ServeOptions defaults = parse({"ninfer-serve", "model.ninfer"});
+        failures += check(!defaults.checkpoint_sessions, "checkpoint_sessions set without the flag");
+        failures += check(!defaults.checkpoint_context, "checkpoint_context set without the flag");
+    
+        // Catalog selection: both flags together.
+        const ServeOptions pair =
+            parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                   "--checkpoint-context", "128"});
+        failures += check(pair.checkpoint_sessions == 4, "checkpoint_sessions not parsed");
+        failures += check(pair.checkpoint_context == 128, "checkpoint_context not parsed");
+    
+        // Pairing: sessions without context is rejected.
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-sessions without --checkpoint-context accepted");
+        }
+        // context without sessions is rejected.
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-context", "128"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-context without --checkpoint-sessions accepted");
+        }
+    
+        // Range: sessions must be in [1, 64].
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "0",
+                       "--checkpoint-context", "128"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-sessions 0 accepted");
+        }
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "65",
+                       "--checkpoint-context", "128"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-sessions 65 accepted");
+        }
+    
+        // Context < 64 rejected.
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                       "--checkpoint-context", "32"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-context 32 accepted");
+        }
+    
+        // Cross-flag: --checkpoint-sessions + --host-cache-mib is rejected.
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                       "--checkpoint-context", "128", "--host-cache-mib", "4096"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-sessions + --host-cache-mib accepted");
+        }
+    
+        // --no-prefix-reuse with checkpoint flags is rejected (context_capacity_explicit path).
+        {
+            bool rejected = false;
+            try {
+                parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                       "--checkpoint-context", "128", "--no-prefix-reuse"});
+            } catch (const std::invalid_argument&) { rejected = true; }
+            failures += check(rejected, "--checkpoint-sessions + --no-prefix-reuse accepted");
+        }
+    }
+    
+    // §7.2: --checkpoint-sessions selects Legacy mode; + --use-alt-prefix-caching throws.
+    {
+        const ServeOptions legacy =
+            parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                   "--checkpoint-context", "128"});
+        failures += check(legacy.context_cache.mode == ninfer::ContextCacheMode::Legacy,
+                          "--checkpoint-sessions did not select Legacy mode");
+    
+        bool rejected = false;
+        try {
+            parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                   "--checkpoint-context", "128", "--use-alt-prefix-caching"});
+        } catch (const std::invalid_argument&) { rejected = true; }
+        failures += check(rejected, "--checkpoint-sessions + --use-alt-prefix-caching accepted");
+    }
+    
+    // §7.4: --checkpoint-context > --max-context is rejected.
+    {
+        bool rejected = false;
+        try {
+            parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                   "--checkpoint-context", "120001", "--max-context", "120000"});
+        } catch (const std::invalid_argument&) { rejected = true; }
+        failures += check(rejected, "--checkpoint-context > --max-context accepted");
+    }
+    
+    // §7.7: usage text mentions the new flags.
+    {
+        const std::string usage = serve_usage_text("ninfer-serve");
+        failures += check(usage.find("--checkpoint-sessions") != std::string::npos,
+                          "usage text missing --checkpoint-sessions");
+        failures += check(usage.find("--checkpoint-context") != std::string::npos,
+                          "usage text missing --checkpoint-context");
+    }
+    
     return failures == 0 ? 0 : 1;
-}
+    }

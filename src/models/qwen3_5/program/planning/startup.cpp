@@ -1796,7 +1796,16 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         (void)hybrid_host_slabs(host, impl->context_cache.host_cache_budget_bytes.value_or(0U));
         impl->context_cache.host_state_slots       = 0;
         impl->context_cache.host_kv_capacity_bytes = 0;
-    } else if (impl->context_cache.host_cache_budget_bytes) {
+    } else if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
+	        // The checkpoint space: N conversations of M tokens each. Priced from this plan's
+	        // own Host page stride and StateImage cost, so the space is what the model
+	        // actually charges for it, not a MiB figure the operator had to guess.
+            resolve_checkpoint_space(impl->context_cache, impl->capacity,
+                                     impl->max_concurrency,
+                                     impl->persistent.host_kv_text_page_stride,
+                                     impl->persistent.state_images.host.image_bytes,
+                                     impl->kv_capacity);
+	    } else if (impl->context_cache.host_cache_budget_bytes) {
         // The budget is resolved on the finished layout, before anything consumes the plan's
         // context-cache shape: the Program sizes its Host pools from it and the Engine publishes
         // the same resolved counts to its own ResourceManager and frontend, so the anchors the
@@ -1998,6 +2007,65 @@ std::size_t tensor_parallel_slot_bytes(const SequencePlanImpl& plan) {
                        values, "tensor-parallel exchange");
 }
 
+std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t shared_capacity,
+	                              std::uint64_t anchors) {
+	    return (2ULL + anchors) * private_capacity + shared_capacity;
+	}
+	
+    void resolve_checkpoint_space(ContextCacheOptions& cache, std::uint32_t capacity,
+	                              std::uint32_t max_concurrency,
+	                              std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes,
+	                              std::uint32_t& kv_capacity_tokens) {
+	    const std::uint32_t sessions = *cache.checkpoint_sessions;
+	    const std::uint32_t context  = *cache.checkpoint_context;
+	    if (context > capacity) {
+	        throw std::invalid_argument("--checkpoint-context cannot exceed --max-context");
+	    }
+	    // Page-granular: the arena's extent store is sized as reserved_bytes / minimum_stride, so
+	    // M tokens round up to whole 64-token pages.
+	    const std::uint64_t pages_per_session =
+	        (static_cast<std::uint64_t>(context) + kPagedKVPageSize - 1) / kPagedKVPageSize;
+	    const std::uint64_t total_pages = checked_mul(sessions, pages_per_session,
+	                                                   "checkpoint space page count");
+	    const std::size_t host_kv_bytes =
+	        static_cast<std::size_t>(checked_mul(total_pages, host_kv_group_bytes,
+	                                                "checkpoint space Host KV bytes"));
+	    // The private-continuation catalog: N conversations plus the existing 2C default.
+	    const std::uint32_t continuations =
+	        std::max(sessions, 2U * max_concurrency);
+	    // The checkpoint inventory: (2 + A) images per private owner plus one per shared entry.
+	    const std::uint64_t anchors = cache.max_long_anchors_per_continuation.value_or(0);
+	    const std::uint64_t state_slots =
+	        mandatory_images(continuations,
+	                         cache.max_shared_prefixes.value_or(kMaximumPreparedPromptCacheCandidatesPerRequest),
+	                         anchors);
+	    if (state_slots > std::numeric_limits<std::uint32_t>::max()) {
+	        throw std::overflow_error("checkpoint space Host state capacity exceeds uint32");
+	    }
+	    // Explicit overrides win for the exact quantity they name; the derivation fills only what
+	    // was not named.
+	    if (!cache.host_kv_capacity_explicit) {
+	        cache.host_kv_capacity_bytes = host_kv_bytes;
+	    }
+	    if (!cache.host_state_slots_explicit) {
+	        cache.host_state_slots = static_cast<std::uint32_t>(state_slots);
+	    }
+	    if (!cache.max_private_continuations_explicit) {
+	        cache.max_private_continuations = continuations;
+	    }
+	    // The device KV pool must be large enough to hold a full checkpoint session.
+	    if (!cache.kv_capacity_explicit) {
+        kv_capacity_tokens = context;
+	    }
+	    // Active lanes + restorable checkpoints need device state slots.
+	    if (!cache.device_state_slots) {
+	        cache.device_state_slots = max_concurrency + sessions;
+	    }
+	    // Clear the intent fields: the plan holds only effective values.
+	    cache.checkpoint_sessions.reset();
+	    cache.checkpoint_context.reset();
+	}
+	
 void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private_capacity,
                                std::uint32_t shared_capacity, std::uint32_t capacity,
                                std::uint64_t state_image_bytes, std::uint64_t host_kv_group_bytes) {
@@ -2006,14 +2074,12 @@ void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private
     // The budget is the ceiling for the whole retention tier, so it decides the anchor count only
     // within the inventory it must already hold: every private owner keeps its endpoint, its
     // rewrite checkpoint and up to A long anchors.
-    const auto mandatory_images = [&](std::uint64_t anchors) {
-        return (2ULL + anchors) * private_capacity + shared_capacity;
-    };
     // Only automatic anchoring creates anchors beyond what clients mark, so only it can use more,
-    // and an anchor count set to zero stays disabled.
-    const std::uint64_t base_anchors = configured;
-    std::uint64_t anchors            = configured;
-    const std::uint64_t base_images  = mandatory_images(base_anchors);
+	    // and an anchor count set to zero stays disabled.
+	    const std::uint64_t base_anchors = configured;
+	    std::uint64_t anchors            = configured;
+	    const std::uint64_t base_images  = mandatory_images(private_capacity, shared_capacity,
+	                                                          base_anchors);
     if (cache.automatic_long_anchors && configured != 0 && state_image_bytes != 0 &&
         host_kv_group_bytes != 0 && base_images * state_image_bytes <= budget / 2) {
         // One further anchor costs one StateImage per private owner. It pays for itself only while
@@ -2038,7 +2104,7 @@ void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private
     if (anchors > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("Qwen3.5 Host cache budget anchor count exceeds uint32");
     }
-    const std::uint64_t state_slots = mandatory_images(anchors);
+    const std::uint64_t state_slots = mandatory_images(private_capacity, shared_capacity, anchors);
     if (state_slots > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("Qwen3.5 derived Host state capacity exceeds uint32");
     }

@@ -84,6 +84,8 @@ public:
 
     [[nodiscard]] std::uint32_t occupied() const noexcept { return capacity() - free_count_; }
 
+    [[nodiscard]] HostKVArena* arena() const noexcept { return arena_; }
+
     [[nodiscard]] const HostKVPageLayout& page_layout(const LogicalKVPageStore& pages) const {
         const HostKVPageLayout* layout = arena_->layout_for(pages.physical_pool().geometry());
         if (layout == nullptr) {
@@ -353,8 +355,25 @@ public:
                 return false;
             }
         }
-        return arena_->can_allocate_after_suballocation_releases(suballocation_scratch_,
-                                                                 allocations);
+        if (arena_->can_allocate_after_suballocation_releases(suballocation_scratch_,
+                                                              allocations)) {
+            return true;
+        }
+        // Feasibility failed: consolidate fragmented host KV and retry once.
+        auto* arena = const_cast<HostKVArena*>(arena_);
+        std::size_t need = 0;
+        for (const auto& alloc : allocations) {
+            if (alloc.layout) { need += alloc.layout->page_stride * alloc.pages; }
+        }
+        if (need > 0 && arena->free_bytes() >= need) {
+            constexpr std::size_t kMaxMove = 2 * 1024 * 1024 * 1024;
+            if (auto plan = arena->plan_compaction(need, kMaxMove)) {
+                (void)arena->apply_compaction(*plan);
+                return arena_->can_allocate_after_suballocation_releases(suballocation_scratch_,
+                                                                          allocations);
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] bool release_page_replicas(std::span<const HostKVPageReplicaRelease> releases) {

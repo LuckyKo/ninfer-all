@@ -276,6 +276,19 @@ struct ContextCacheOptions {
     std::optional<std::size_t> host_cache_max_bytes;
     std::optional<std::uint32_t> host_cache_percent;
     // Bounded private/shared logical catalogs and per-continuation long-anchor count. An engaged
+    // tokens each. The Engine resolves the Host capacities from these on the finished layout
+    // (bytes-per-token from the plan's own page stride, state slots from the checkpoint inventory);
+    // explicit --host-kv-mib / --host-state-slots / --max-private-continuations win for the value
+    // they name. Cleared after resolution so Engine::options() never reports an unresolved intent.
+    std::optional<std::uint32_t> checkpoint_sessions;
+    std::optional<std::uint32_t> checkpoint_context;
+    // Set by the serve parser when the operator names the quantity explicitly; the checkpoint
+    // derivation skips the field it guards so an explicit value wins over the derived one.
+    bool host_kv_capacity_explicit        = false;
+    bool host_state_slots_explicit        = false;
+    bool max_private_continuations_explicit = false;
+	    bool kv_capacity_explicit             = false;
+    // Bounded private/shared logical catalogs and per-continuation long-anchor count. An engaged
     // host-cache budget raises the anchor count within the state inventory it funds.
     std::optional<std::uint32_t> max_private_continuations;
     std::optional<std::uint32_t> max_shared_prefixes;

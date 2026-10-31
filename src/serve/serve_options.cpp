@@ -405,7 +405,13 @@ std::string serve_usage_text(const char* argv0) {
            "                                active lanes (default min(max-concurrency,8))\n"
            "  --host-state-slots N          pinned host checkpoint states (default 8)\n"
            "  --host-kv-mib N               pinned host KV in MiB (default 8192)\n"
-           "  --host-cache-mib N            one pinned host RAM ceiling instead of the two\n"
+	           "  --checkpoint-sessions N       conversations the engine should be able to\n"
+	           "                                hold checkpoints for (derives host KV bytes,\n"
+	           "                                host state slots and the private-continuation\n"
+	           "                                catalog); requires --checkpoint-context\n"
+	           "  --checkpoint-context M        tokens of KV each checkpointed conversation is\n"
+	           "                                given (rounded up to the 64-token page size)\n"
+	           "  --host-cache-mib N            one pinned host RAM ceiling instead of the two\n"
            "                                above: host states for every checkpoint the\n"
            "                                capture path creates (at most half), more\n"
            "                                automatic anchors with the headroom, host KV the\n"
@@ -813,12 +819,10 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
                                    std::vector<product::OptionSpan>* spans) {
     ServeOptions options;
     bool kv_capacity_explicit         = false;
-    bool device_explicit              = false;
-    bool context_capacity_explicit    = false;
-    bool host_state_slots_explicit    = false;
-    bool host_kv_mib_explicit         = false;
-    bool host_cache_budget_explicit   = false;
-    bool host_cache_reserve_explicit  = false;
+	    bool device_explicit              = false;
+	    bool context_capacity_explicit    = false;
+	    bool host_cache_budget_explicit   = false;
+	    bool host_cache_reserve_explicit  = false;
     bool long_anchor_spacing_explicit = false;
     bool ngram_width_explicit         = false;
     bool spec_explicit                = false;
@@ -880,6 +884,7 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         if (arg == "--kv-capacity") {
             options.kv_capacity  = parse_kv_capacity(require_value("--kv-capacity"));
             kv_capacity_explicit = true;
+            options.context_cache.kv_capacity_explicit = true;
             continue;
         }
         if (arg == "--kv-headroom-mib" || arg == "--vram-headroom-mib") {
@@ -1110,8 +1115,8 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             legacy_cache_flag                      = "--host-state-slots";
             options.context_cache.host_state_slots = static_cast<std::uint32_t>(
                 parse_nonnegative_int(require_value("--host-state-slots"), "host-state-slots"));
+            options.context_cache.host_state_slots_explicit = true;
             context_capacity_explicit = true;
-            host_state_slots_explicit = true;
             continue;
         }
         if (arg == "--host-kv-mib") {
@@ -1121,8 +1126,31 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
                 throw std::invalid_argument("--host-kv-mib is out of range");
             }
             options.context_cache.host_kv_capacity_bytes = static_cast<std::size_t>(mib << 20);
+            options.context_cache.host_kv_capacity_explicit = true;
             context_capacity_explicit                    = true;
-            host_kv_mib_explicit                         = true;
+            continue;
+        }
+        if (arg == "--checkpoint-sessions") {
+            legacy_cache_flag             = "--checkpoint-sessions";
+            context_capacity_explicit     = true;
+            const int sessions = parse_nonnegative_int(require_value("--checkpoint-sessions"),
+                                                        "checkpoint-sessions");
+            if (sessions == 0 || sessions > static_cast<int>(ninfer::kMaximumCheckpointSessions)) {
+                throw std::invalid_argument("--checkpoint-sessions must be in [1," +
+                                            std::to_string(ninfer::kMaximumCheckpointSessions) + "]");
+            }
+            options.checkpoint_sessions = static_cast<std::uint32_t>(sessions);
+            continue;
+        }
+        if (arg == "--checkpoint-context") {
+            legacy_cache_flag            = "--checkpoint-context";
+            context_capacity_explicit    = true;
+            const int tokens = parse_nonnegative_int(require_value("--checkpoint-context"),
+                                                     "checkpoint-context");
+            if (tokens < 64) {
+                throw std::invalid_argument("--checkpoint-context must be at least 64 tokens");
+            }
+            options.checkpoint_context = static_cast<std::uint32_t>(tokens);
             continue;
         }
         if (arg == "--host-cache-mib") {
@@ -1250,6 +1278,7 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             options.context_cache.max_private_continuations =
                 static_cast<std::uint32_t>(parse_nonnegative_int(
                     require_value("--max-private-continuations"), "max-private-continuations"));
+            options.context_cache.max_private_continuations_explicit = true;
             context_capacity_explicit = true;
             continue;
         }
@@ -2129,13 +2158,35 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         // The budget is the one host RAM ceiling; the two component flags would silently
         // fight it, and their independent-allocation semantics are exactly what the budget
         // exists to replace.
-        if (host_state_slots_explicit || host_kv_mib_explicit) {
+        if (options.context_cache.host_state_slots_explicit || options.context_cache.host_kv_capacity_explicit) {
             throw product::OptionConflict(
                 {"host-cache-mib", "host-state-slots", "host-kv-mib"},
                 "--host-cache-mib cannot be combined with --host-state-slots or --host-kv-mib: "
                 "the budget derives both Host state slots and Host KV bytes");
         }
     }
+    if (options.checkpoint_sessions || options.checkpoint_context) {
+	        // The two flags are a pair: N conversations of M tokens each.
+	        if (options.checkpoint_sessions && !options.checkpoint_context) {
+	            throw std::invalid_argument(
+	                "--checkpoint-sessions requires --checkpoint-context: N conversations of M "
+	                "tokens each");
+	        }
+	        if (options.checkpoint_context && !options.checkpoint_sessions) {
+	            throw std::invalid_argument("--checkpoint-context requires --checkpoint-sessions");
+	        }
+	        // Both are whole-tier ceilings; the budget is the one host RAM ceiling.
+	        if (host_cache_budget_explicit) {
+	            throw std::invalid_argument(
+	                "--checkpoint-sessions cannot be combined with --host-cache-mib: the "
+	                "checkpoint space derives Host state slots and Host KV bytes from the "
+	                "model's own page sizes");
+	        }
+	        if (*options.checkpoint_context > options.max_context) {
+	            throw std::invalid_argument(
+	                "--checkpoint-context cannot exceed --max-context");
+	        }
+	    }
     if (options.port <= 0 || options.port > 65535) {
         throw std::invalid_argument("--port must be in [1,65535]");
     }
@@ -2245,7 +2296,13 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         throw product::OptionConflict({"sleep-idle-seconds", "model-suspend"},
                                       "--sleep-idle-seconds requires --model-suspend");
     }
-    return options;
+    if (options.checkpoint_sessions) {
+	        options.context_cache.checkpoint_sessions = *options.checkpoint_sessions;
+	    }
+	    if (options.checkpoint_context) {
+	        options.context_cache.checkpoint_context = *options.checkpoint_context;
+	    }
+	    return options;
 }
 
 } // namespace

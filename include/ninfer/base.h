@@ -23,7 +23,11 @@ inline constexpr std::uint32_t kMaximumSpeculativeRows           = 8;
 // need.
 inline constexpr std::uint32_t kDefaultCheckpointImages          = 8;
 
-inline constexpr std::size_t kMaximumContextCacheSessionKeyBytes = 256;
+    // --checkpoint-sessions sanity bound: the checkpoint space derives Host KV bytes and state slots
+    // from N × M, so an unbounded N would pin unbounded RAM.
+    inline constexpr std::uint32_t kMaximumCheckpointSessions      = 64;
+
+    inline constexpr std::size_t kMaximumContextCacheSessionKeyBytes = 256;
 
 inline constexpr std::size_t kMaximumExplicitPromptCacheMarkers  = 4;
 

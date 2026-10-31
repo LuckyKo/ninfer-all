@@ -127,6 +127,11 @@ struct ServeOptions {
     std::string catalog_cache_flag;
     bool enable_vision      = false;
     VisionResidency vision_residency       = VisionResidency::Resident;
+    // --checkpoint-sessions/--checkpoint-context: the checkpoint space, N conversations of M
+    // tokens each. The Engine derives the Host capacities from these on the finished layout;
+    // an explicit --host-kv-mib / --host-state-slots wins for the value it names.
+    std::optional<std::uint32_t> checkpoint_sessions;
+    std::optional<std::uint32_t> checkpoint_context;
     std::uint32_t vision_max_merged_tokens = 16384;
     CudaGraphMode cuda_graph_mode = CudaGraphMode::Auto;
     std::uint32_t gpu_clock_floor_mhz = 0;

@@ -290,7 +290,24 @@ finalize_sequence_plan_impl(std::unique_ptr<qwen3_5::detail::SequencePlannerImpl
 // `state_image_bytes` is one complete Host StateImage, `host_kv_group_bytes` one Main Text Host KV
 // page group, and the capacities are the already-normalized private/shared continuation catalogs.
 void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private_capacity,
-                               std::uint32_t shared_capacity, std::uint32_t capacity,
-                               std::uint64_t state_image_bytes, std::uint64_t host_kv_group_bytes);
-
-} // namespace ninfer::models::qwen3_5::detail
+                                   std::uint32_t shared_capacity, std::uint32_t capacity,
+                                   std::uint64_t state_image_bytes, std::uint64_t host_kv_group_bytes);
+    
+    // The checkpoint inventory: the number of Host StateImages the capture path creates for the
+    // given private/shared catalogs and anchor count. Shared by resolve_host_cache_budget and
+    // resolve_checkpoint_space so the two derivations cannot drift.
+    [[nodiscard]] std::uint64_t
+    mandatory_images(std::uint32_t private_capacity, std::uint32_t shared_capacity,
+                      std::uint64_t anchors);
+    
+    // Resolves the checkpoint space (N conversations of M tokens each) into the plan's Host
+    // capacities: Host KV bytes from N × ceil(M/64) × page_stride, state slots from the checkpoint
+    // inventory, and the private-continuation catalog. Explicit --host-kv-mib / --host-state-slots /
+    // --max-private-continuations / --kv-capacity / --device-state-slots win for the value they name.
+    // Clears checkpoint_sessions and checkpoint_context after resolving.
+    void resolve_checkpoint_space(ContextCacheOptions& cache, std::uint32_t capacity,
+                                  std::uint32_t max_concurrency,
+                                  std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes,
+                                  std::uint32_t& kv_capacity_tokens);
+    
+    } // namespace ninfer::models::qwen3_5::detail

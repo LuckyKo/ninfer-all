@@ -99,6 +99,13 @@ public:
     // Waits until every queued job has been applied.
     void wait_idle();
 
+    // No condition-variable wait (brief lock): true when no queued or in-flight job can
+    // still touch borrowed bytes.
+    [[nodiscard]] bool idle() const noexcept {
+        std::unique_lock lock(queue_mutex_);
+        return queue_.empty() && in_flight_ == 0;
+    }
+
     // Reads one page into `destination` (the family stride) on the calling thread.
     [[nodiscard]] bool restore_page(const DiskKVIdentity& id, DiskKVKind kind,
                                     std::span<std::byte> destination) const;
@@ -164,7 +171,7 @@ private:
     mutable std::mutex stats_mutex_;
     mutable DiskKVBridgeStats stats_;
     std::atomic<std::uint32_t> flush_pending_{0};
-    std::mutex queue_mutex_;
+    mutable std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
     std::deque<Job> queue_;
     std::size_t in_flight_ = 0;
