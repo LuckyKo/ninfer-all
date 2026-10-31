@@ -429,8 +429,17 @@ OperationalRecord render_throughput(const ThroughputReport& report) {
     std::ostringstream out;
     out << "throughput | " << product::format_pretty_duration(report.interval_seconds);
     if (report.computed_prefill_tokens != 0) {
-        out << " | prefill " << product::format_pretty_rate(prefill_rate, "tok") << " ("
-            << product::format_pretty_count(report.computed_prefill_tokens) << " tok)";
+        out << " | prefill " << product::format_pretty_rate(prefill_rate, "tok");
+        if (report.current.prefilling_requests > 0 && report.active_prefill_total_tokens > 0) {
+            const double pct =
+                static_cast<double>(report.active_prefill_processed_tokens) * 100.0 /
+                static_cast<double>(report.active_prefill_total_tokens);
+            out << " (" << product::format_pretty_count(report.active_prefill_processed_tokens)
+                << "/" << product::format_pretty_count(report.active_prefill_total_tokens)
+                << " tok, " << std::fixed << std::setprecision(1) << pct << "%)";
+        } else {
+            out << " (" << product::format_pretty_count(report.computed_prefill_tokens) << " tok)";
+        }
     }
     if (report.committed_decode_tokens != 0) {
         out << " | decode " << product::format_pretty_rate(decode_rate, "tok") << " ("
