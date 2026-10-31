@@ -338,7 +338,7 @@ void HttpServer::handle_text_completion(const httplib::Request& req, httplib::Re
             // llama.cpp chunks carry the running count of generated tokens.
             .live_timings =
                 request.response.stream && (llama || request.response.timings_per_token),
-            .prompt_progress = request.response.stream && request.response.return_progress,
+            .prompt_progress = request.response.stream,
         };
         prepared = service->prepare(request.generation,
                                     request.response.stream ? GenerationConsumerMode::Streaming
