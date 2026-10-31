@@ -24,6 +24,11 @@
 
 namespace ninfer::runtime {
 
+// Sentinel recency rank for a protected owner (a bound checkpoint session): the escape-hatch
+// ladder never places it in the sacrifice tail. Distinct from -1, which means "left out of the
+// recency order and always sacrificed".
+inline constexpr std::int32_t kProtectedOwnerRecencyRank = -2;
+
 struct MaterializationCheckpointPolicy {
     PlanningOwnerId owner;
     CheckpointRef checkpoint;
@@ -122,6 +127,9 @@ public:
         // Private and shared owners ranked by recency (latest hit or publication), most recent
         // first.
         std::span<const PlanningOwnerId> recency_owner_ids;
+        // One flag per owner in the (private then shared) input order; nonzero for a protected
+        // owner (bound checkpoint session) the escape-hatch ladder must not sacrifice.
+        std::span<const std::uint8_t> protected_owner_flags = {};
     };
 
     struct Result {
@@ -307,7 +315,8 @@ public:
         }
         auto session = program.begin_pressure_planning(
             candidate_handles, candidate_ids, pressure.private_owners, pressure.private_owner_ids,
-            pressure.shared_owners, pressure.shared_owner_ids, pressure.recency_owner_ids);
+            pressure.shared_owners, pressure.shared_owner_ids, pressure.recency_owner_ids,
+            pressure.protected_owner_flags);
         const auto candidate_index_for = [&](PlanningCandidateId id) -> std::uint32_t {
             const auto found =
                 std::find_if(candidates.begin(), candidates.end(),

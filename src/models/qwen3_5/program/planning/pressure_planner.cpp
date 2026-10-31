@@ -37,13 +37,17 @@ PressurePlanningSessionImpl::PressurePlanningSessionImpl(
     std::span<const runtime::PlanningOwnerId> private_owner_ids,
     std::span<const SharedPrefixHandle* const> shared_owners,
     std::span<const runtime::PlanningOwnerId> shared_owner_ids,
-    std::span<const runtime::PlanningOwnerId> recency_order)
+    std::span<const runtime::PlanningOwnerId> recency_order,
+    std::span<const std::uint8_t> protected_owner_flags)
     : program(&owner), resource_revision(owner.resource_revision()) {
     if (physical_candidates.empty() ||
         physical_candidates.size() != admission_candidate_ids.size() ||
         private_owners.size() != private_owner_ids.size() ||
-        shared_owners.size() != shared_owner_ids.size() || owner.has_context_transaction() ||
-        owner.pending_transaction_ || owner.pressure_planning_active_) {
+        shared_owners.size() != shared_owner_ids.size() ||
+        (!protected_owner_flags.empty() &&
+         protected_owner_flags.size() != private_owners.size() + shared_owners.size()) ||
+        owner.has_context_transaction() || owner.pending_transaction_ ||
+        owner.pressure_planning_active_) {
         throw std::logic_error("pressure planning session cannot start in the current state");
     }
 
@@ -61,16 +65,29 @@ PressurePlanningSessionImpl::PressurePlanningSessionImpl(
         if (handle == nullptr || !owner.valid_continuation(*handle)) {
             throw std::logic_error("pressure planning private owner is stale");
         }
-        owners.push_back(
-            Owner{.private_handle = handle, .id = private_owner_ids[index], .shared = false});
+        owners.push_back(Owner{
+            .private_handle = handle,
+            .id             = private_owner_ids[index],
+            .shared         = false,
+            .protected_     = protected_owner_flags.empty()
+                                 ? false
+                                 : static_cast<bool>(protected_owner_flags[index]),
+        });
     }
     for (std::size_t index = 0; index < shared_owners.size(); ++index) {
         const SharedPrefixHandle* handle = shared_owners[index];
         if (handle == nullptr || !owner.valid_shared_prefix(*handle)) {
             throw std::logic_error("pressure planning shared owner is stale");
         }
-        owners.push_back(
-            Owner{.shared_handle = handle, .id = shared_owner_ids[index], .shared = true});
+        owners.push_back(Owner{
+            .shared_handle = handle,
+            .id            = shared_owner_ids[index],
+            .shared        = true,
+            .protected_    =
+                protected_owner_flags.empty()
+                    ? false
+                    : static_cast<bool>(protected_owner_flags[private_owners.size() + index]),
+        });
     }
     std::sort(owners.begin(), owners.end(), [](const Owner& left, const Owner& right) {
         return std::tuple{left.id.value, left.shared} < std::tuple{right.id.value, right.shared};
@@ -80,17 +97,26 @@ PressurePlanningSessionImpl::PressurePlanningSessionImpl(
             throw std::logic_error("pressure planning owner ID is duplicated");
         }
     }
-    recency_rank_.assign(owners.size(), -1);
-    // `recency_order` is ranked most-recent-first by the caller (rank_owners_by_recency over the
-    // private and shared owners), so its index is the recency rank used to order the escape-hatch
-    // sacrifice (the oldest ranked owner has the highest rank).
-    for (std::size_t index = 0; index < owners.size(); ++index) {
-        const auto found = std::find(recency_order.begin(), recency_order.end(), owners[index].id);
-        if (found != recency_order.end()) {
-            recency_rank_[index] = static_cast<std::int32_t>(found - recency_order.begin());
-            ++ranked_owner_count_;
-        }
-    }
+	recency_rank_.assign(owners.size(), -1);
+	// `recency_order` is ranked most-recent-first by the caller (rank_owners_by_recency over the
+	// private and shared owners). Unprotected owners are re-ranked contiguously in that recency
+	// order (0 = most recent) so the escape-hatch sacrifice tail is a contiguous suffix of *them
+	// only*; protected owners (bound checkpoint sessions) carry the sentinel rank and are skipped
+	// here, so an unprotected owner's rank is never inflated by a protected owner preceding it.
+	std::int32_t next_unprotected_rank = 0;
+	for (const auto& ranked_id : recency_order) {
+		const auto found_owner = std::find_if(
+		    owners.begin(), owners.end(),
+		    [&ranked_id](const Owner& owner) { return owner.id == ranked_id; });
+		if (found_owner == owners.end()) { continue; }
+		const std::size_t index = static_cast<std::size_t>(found_owner - owners.begin());
+		if (owners[index].protected_) {
+			recency_rank_[index] = runtime::kProtectedOwnerRecencyRank;
+			continue;
+		}
+		recency_rank_[index] = next_unprotected_rank++;
+		++ranked_owner_count_;
+	}
     // Until the admission planner narrows it, the whole recency order stays evictable. The
     // capture path is not admission-feasibility driven — it prices an eviction against retention
     // in the cost model — so it keeps this default, while the materialization escape-hatch
@@ -616,6 +642,10 @@ PressurePlanningSessionImpl::root_maximal_target(runtime::PlanningCandidateId ro
     choice_scratch.assign(candidate_options[selected_candidate].victims.size(), 0);
     for (std::size_t index = 0; index < candidate_options[selected_candidate].victims.size();
          ++index) {
+        // The clear-all root is the last-resort liveness backstop: it evicts every owner,
+        // including protected checkpoint sessions, so the active context always gets its device
+        // KV. The recency ladder above is what spares protected owners; the root does not, so a
+        // deficit that only a protected owner can cover is still covered here by evicting it.
         choice_scratch[index] =
             candidate_options[selected_candidate].victims[index].eviction_choice;
     }
@@ -712,7 +742,10 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
     choice_scratch.clear();
     for (const auto& victim : candidate_options[selected].victims) {
         const std::int32_t rank = recency_rank_[victim.owner_index];
-        const bool in_tail      = rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count;
+        // A protected owner (sentinel rank) never enters the sacrifice tail, so the rung keeps it.
+        const bool protected_owner = rank == runtime::kProtectedOwnerRecencyRank;
+        const bool in_tail =
+            !protected_owner && (rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count);
         const bool spared       = in_tail && rank >= 0 &&
                                   std::find(spared_ranks.begin(), spared_ranks.end(),
                                             static_cast<std::uint32_t>(rank)) != spared_ranks.end();
@@ -736,7 +769,15 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
                       << " | rank=" << rank
                       << " | in_tail=" << (in_tail ? "YES" : "NO")
                       << " | spared=" << (spared ? "YES" : "NO")
+                      << " | protected=" << (protected_owner ? "YES" : "NO")
                       << " | choice=" << choice_name << '\n';
+            // A protected owner the rung would otherwise have sacrificed (it sits in the LRU
+            // tail) is spared: log it so a checkpoint A->B->A trace shows the session survived.
+            if (protected_owner && !in_tail && sacrifice_oldest > 0) {
+                std::cerr << "[escape-hatch] protected owner=" << victim_owner.id.value
+                          << " spared (kept by rung sacrifice_oldest=" << sacrifice_oldest << ')'
+                          << '\n';
+            }
         }
     }
     // This is a rung of the root escape-hatch fallback, so it carries the same "maximal

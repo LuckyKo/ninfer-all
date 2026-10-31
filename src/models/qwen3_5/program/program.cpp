@@ -394,7 +394,8 @@ Program::begin_pressure_planning(std::span<const AdmissionCandidate* const> cand
                                  std::span<const runtime::PlanningOwnerId> private_owner_ids,
                                  std::span<const SharedPrefixHandle* const> shared_owners,
                                  std::span<const runtime::PlanningOwnerId> shared_owner_ids,
-                                 std::span<const runtime::PlanningOwnerId> recency_order) {
+                                 std::span<const runtime::PlanningOwnerId> recency_order,
+                                 std::span<const std::uint8_t> protected_owner_flags) {
     using SessionImpl = detail::PressurePlanningSessionImpl;
     std::vector<SessionImpl::PhysicalCandidateBinding> physical_candidates;
     physical_candidates.reserve(candidates.size());
@@ -409,7 +410,7 @@ Program::begin_pressure_planning(std::span<const AdmissionCandidate* const> cand
     }
     return PressurePlanningSession(std::make_unique<detail::PressurePlanningSessionImpl>(
         *impl_, physical_candidates, candidate_ids, private_owners, private_owner_ids,
-        shared_owners, shared_owner_ids, recency_order));
+        shared_owners, shared_owner_ids, recency_order, protected_owner_flags));
 }
 
 runtime::PrefillWork
