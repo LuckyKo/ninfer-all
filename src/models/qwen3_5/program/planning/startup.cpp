@@ -1796,6 +1796,19 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         (void)hybrid_host_slabs(host, impl->context_cache.host_cache_budget_bytes.value_or(0U));
         impl->context_cache.host_state_slots       = 0;
         impl->context_cache.host_kv_capacity_bytes = 0;
+        // Hybrid models (MTP or DFlash) can also carry checkpoint sessions:
+        // derive the device-side capacity (device_state_slots,
+        // max_private_continuations, kv_capacity) but keep the Hybrid host
+        // layout (host fields stay 0 — the backend manages host KV itself).
+        if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
+            resolve_checkpoint_space(impl->context_cache, impl->capacity,
+                                     impl->max_concurrency,
+                                     impl->persistent.host_kv_text_page_stride,
+                                     impl->persistent.state_images.host.image_bytes,
+                                     impl->kv_capacity);
+            impl->context_cache.host_state_slots       = 0;
+            impl->context_cache.host_kv_capacity_bytes = 0;
+        }
     } else if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
 	        // The checkpoint space: N conversations of M tokens each. Priced from this plan's
 	        // own Host page stride and StateImage cost, so the space is what the model
