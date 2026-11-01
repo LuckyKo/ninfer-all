@@ -337,17 +337,20 @@ int main() {
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
                                      /*state_image_bytes=*/1ULL << 20, kv);
-            failures += check(!cache.checkpoint_sessions, "checkpoint_sessions not cleared");
-            failures += check(!cache.checkpoint_context, "checkpoint_context not cleared");
+            failures += check(cache.checkpoint_sessions && *cache.checkpoint_sessions == 4,
+                              "checkpoint_sessions intent field must survive (expected 4)");
+            failures += check(cache.checkpoint_context && *cache.checkpoint_context == 128,
+                              "checkpoint_context intent field must survive (expected 128)");
             failures += check(cache.host_kv_capacity_bytes == (8ULL << 18),
                               "host_kv_capacity_bytes wrong (expected 2 MiB)");
             failures += check(cache.host_state_slots == 23,
                               "host_state_slots wrong (expected 23)");
             failures += check(cache.max_private_continuations == 8,
                               "max_private_continuations wrong (expected 8)");
-            // New: kv_capacity derived from checkpoint_context
-            failures += check(kv == 128,
-                              "kv_capacity not derived from checkpoint_context");
+            // An explicit checkpoint_context prices the host tier only; it must not shrink the
+            // resolved device pool (the kv_capacity_tokens = context behaviour is deleted).
+            failures += check(kv == 2048,
+                              "resolved pool overwritten when checkpoint_context was explicit");
             // New: device_state_slots = max_concurrency + sessions = 4 + 4 = 8
             failures += check(cache.device_state_slots && *cache.device_state_slots == 8,
                               "device_state_slots not derived (expected 8)");
@@ -384,7 +387,49 @@ int main() {
             // On 64-bit the product fits, so no throw is expected; on 32-bit it would throw.
             (void)threw;
         }
-        
+
+        // Derived path (C3): checkpoint_context unset → derived from the resolved pool. Each row is
+        // {sessions, kv, expected_ctx, expected_host_kv}; context = kv/sessions (page-rounded to
+        // 64-token pages) and host KV = total_pages * 256 KiB.
+        struct DerivedCase {
+            std::uint32_t sessions;
+            std::uint32_t kv;
+            std::uint32_t expected_ctx;
+            std::uint64_t expected_host_kv;
+        };
+        const DerivedCase derived_cases[] = {
+            {4, 2048, 512, 8ULL << 20},
+            {2, 130, 65, 1ULL << 20},
+            {64, 120000, 1875, 480ULL << 20},
+        };
+        for (const auto& c : derived_cases) {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = c.sessions;
+            std::uint32_t kv = c.kv;
+            resolve_checkpoint_space(cache, c.kv, 4,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20, kv);
+            failures += check(cache.checkpoint_context && *cache.checkpoint_context == c.expected_ctx,
+                              "derived checkpoint_context mismatch");
+            failures += check(cache.host_kv_capacity_bytes == c.expected_host_kv,
+                              "derived host_kv_capacity_bytes mismatch");
+        }
+        // The primary case (sessions=4) additionally pins the full host-tier invariants.
+        {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = 4;
+            std::uint32_t kv = 2048;
+            resolve_checkpoint_space(cache, 2048, 4,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20, kv);
+            failures += check(cache.host_state_slots == 23,
+                              "derived host_state_slots wrong (expected 23)");
+            failures += check(cache.max_private_continuations == 8,
+                              "derived max_private_continuations wrong (expected 8)");
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 8,
+                              "derived device_state_slots wrong (expected 8)");
+        }
+
         // Explicit override: --host-kv-mib wins for host_kv_capacity_bytes.
         {
             ninfer::ContextCacheOptions cache;

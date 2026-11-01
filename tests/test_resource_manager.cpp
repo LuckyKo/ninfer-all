@@ -1,4 +1,5 @@
 #include "models/qwen3_5/program/planning/pressure_value_ranking.h"
+#include "ninfer/engine_options.h"
 #include "runtime/engine/context_cache/resource_manager.h"
 
 #include <algorithm>
@@ -1376,6 +1377,15 @@ public:
     // Continuation ids of the private owners in the recency order handed to the most recent
     // pressure planning session (most recent first).
     std::vector<std::uint32_t> observed_recency_ids;
+    // C4: protected_owner_flags of the most recent pressure planning session (private-then-
+    // shared, aligned with owner_policies), so tests can assert the top-N cap.
+    std::vector<std::uint8_t> observed_protection_flags;
+    // The program's context cache options, read by ResourceManager to cap the protected
+    // checkpoint-session set to the N most-recent owners.
+    ninfer::ContextCacheOptions context_cache_options_;
+    [[nodiscard]] const ninfer::ContextCacheOptions& context_cache_options() const noexcept {
+        return context_cache_options_;
+    }
     std::uint64_t pressure_target_assessments = 0;
     bool capture_feasible_after_release        = false;
     std::uint64_t start_calls                 = 0;
@@ -1481,6 +1491,8 @@ FakePressurePlanningSession::FakePressurePlanningSession(
             }
         }
     }
+    program.observed_protection_flags.assign(protected_owner_flags.begin(),
+                                             protected_owner_flags.end());
     // Mirror the real session default: the whole recency order is evictable until the
     // admission planner narrows it.
     eviction_licence_count_ = ranked_owner_count_;
@@ -6081,6 +6093,49 @@ void test_idle_retained_owner_is_reclaimed_before_admission_is_refused() {
             "evictable owner exists but planner proved no placement → NoFeasiblePlacement");
 }
 
+void test_checkpoint_session_retention_is_capped_to_the_n_most_recent() {
+    // C4 (T1/T2): with checkpoint_sessions = N, the pressure planner protects only the N
+    // most-recent bound checkpoint sessions; the (N+1)-th (LRU-most) is the one reclaimed.
+    // At HEAD (before C4) all N+1 LiveSession owners are protected, so the only escape is the
+    // root clear-all, which destroys all of them (catalogued_after == 0, protected == N+1).
+    constexpr std::uint32_t N = 4;
+    FakeManager manager = make_manager(1, N + 1);
+    FakeProgram program;
+    program.context_cache_options_.checkpoint_sessions = N;
+
+    // Seed N+1 distinct bound LiveSession owners, ascending publication_order so the last created
+    // is the most recent and the first created is the LRU-most.
+    for (std::uint32_t k = 1; k <= N + 1; ++k) {
+        const ActiveRequest seed = start_active(
+            manager, program, k, make_base(k, FakeCacheSessionKey{k}, RetentionClass::LiveSession), k);
+        (void)finish_active(manager, program, seed);
+    }
+    std::uint32_t catalogued_before = 0;
+    for (std::uint32_t slot = 0; slot <= N; ++slot) {
+        if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued) { ++catalogued_before; }
+    }
+    require(catalogued_before == N + 1, "all N+1 sessions must be catalogued before the probe");
+
+    // A new, non-matching prompt forces one reclaim; exactly the LRU-most session is freed.
+    program.required_pressure_actions = 1;
+    auto admitted = manager.inspect(program, FakePreparedPrompt{99}, make_base(99), N + 2);
+
+    // T1: admission succeeds and the LRU-most owner (index 0) is the single unprotected one —
+    // the N most-recent stay protected, so the reclaimable owner is exactly the LRU-most.
+    require(admitted.readiness == Readiness::Ready || admitted.readiness == Readiness::NeedsTransfer,
+            "N+1 bound sessions must admit after reclaiming the single LRU-most one");
+    require(admitted.choice.has_value(), "admission after the N-window reclaim produced no choice");
+    require(program.observed_protection_flags.size() == N + 1, "expected N+1 owner protection flags");
+    require(program.observed_protection_flags.front() == 0,
+            "the LRU-most owner (index 0) must be the single unprotected one");
+    // T2: the protection cap leaves exactly N protected owners, on the N most-recent.
+    std::uint32_t protected_count = 0;
+    for (const std::uint8_t flag : program.observed_protection_flags) {
+        protected_count += (flag != 0);
+    }
+    require(protected_count == N, "protected_owner_flags must contain exactly N ones (top-N cap)");
+}
+
 int main() {
     TimerResolution timer_resolution;
     run_test("state transfer payload statistics", test_state_transfer_statistics_use_payload_bytes);
@@ -6249,6 +6304,8 @@ int main() {
              test_preserved_prefix_ladder_targets_fit_the_committed_target_budget);
     run_test("idle retained owner is reclaimed before admission is refused",
              test_idle_retained_owner_is_reclaimed_before_admission_is_refused);
+    run_test("checkpoint session retention is capped to the N most recent",
+             test_checkpoint_session_retention_is_capped_to_the_n_most_recent);
     if (failures != 0) { return 1; }
     std::cout << "ok\n";
     return 0;

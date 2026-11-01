@@ -1060,6 +1060,9 @@ public:
     [[nodiscard]] RequestBasePlan plan_request(const PreparedPrompt& prompt,
                                                const runtime::ResolvedExecutionOptions& options,
                                                std::span<const std::uint32_t> engine_anchors = {});
+    // The frozen context-cache shape this Program was built with (checkpoint_sessions, etc.),
+    // so the Engine's pressure planner can read the effective options without re-resolving them.
+    [[nodiscard]] const ContextCacheOptions& context_cache_options() const noexcept;
     // Tokens the prompt shares with a retained owner's ledger from position zero, with the prefix
     // identity agreeing over them (zero when it does not); a stale or identity-less owner is zero.
     [[nodiscard]] std::uint32_t matched_prefix_tokens(const ContinuationHandle& owner,

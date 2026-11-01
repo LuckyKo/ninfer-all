@@ -2012,9 +2012,14 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         // it sizes the KV pool to free VRAM unless a capacity is given. The checkpoint catalog
         // shares one --max-context window among up to eight requests; past eight that window
         // holds too few pages to give each request one (2048 tokens are 32 pages of 64), so the
-        // pool takes free VRAM too, up to a window per request.
-        options.kv_capacity = options.context_cache.mode == ContextCacheMode::Hybrid ||
-                                      options.max_concurrency > kMaximumSpeculativeRows
+        // pool takes free VRAM too, up to a window per request. Legacy does the same when
+        // checkpoint sessions are configured: the pool is sized from free VRAM bounded by the
+        // checkpoint window ceiling, not pinned to a single context window.
+        const bool size_from_free_vram =
+            options.context_cache.mode == ContextCacheMode::Hybrid ||
+            options.max_concurrency > kMaximumSpeculativeRows ||
+            options.checkpoint_sessions;
+        options.kv_capacity = size_from_free_vram
                                   ? KvCapacityPolicy::automatic()
                                   : KvCapacityPolicy::explicit_capacity(options.max_context);
     }
@@ -2168,13 +2173,11 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         }
     }
     if (options.checkpoint_sessions || options.checkpoint_context) {
-	        // The two flags complement each other: sessions defaults to 4, context defaults to
-	        // --max-context. At least one must be named to engage the checkpoint derivation.
+	        // The two flags complement each other: sessions defaults to 4 when only a context is
+	        // named. At least one must be named to engage the checkpoint derivation. A named context
+	        // is derived from the resolved pool; it is not defaulted to --max-context.
 	        if (options.checkpoint_context && !options.checkpoint_sessions) {
 	            options.checkpoint_sessions = 4;
-	        }
-	        if (options.checkpoint_sessions && !options.checkpoint_context) {
-	            options.checkpoint_context = options.max_context;
 	        }
 	        // Session-key derivation is required for the LRU protection that keeps
 	        // checkpoint sessions alive across pressure cycles. Enable it implicitly.
@@ -2186,7 +2189,7 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
 	                "checkpoint space derives Host state slots and Host KV bytes from the "
 	                "model's own page sizes");
 	        }
-	        if (*options.checkpoint_context > options.max_context) {
+	        if (options.checkpoint_context && *options.checkpoint_context > options.max_context) {
 	            throw std::invalid_argument(
 	                "--checkpoint-context cannot exceed --max-context");
 	        }

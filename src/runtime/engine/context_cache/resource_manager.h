@@ -3009,6 +3009,42 @@ private:
                 });
             }
 
+            // C4: cap the protected set to the N most-recent checkpoint sessions. Only LiveSession
+            // owners carry a 1 (shared owners stay 0); read N from the program's context cache
+            // options. Higher last_hit_epoch is more recent, so zero out every protected owner
+            // beyond the N newest. The root clear-all backstop remains the final safety net.
+            {
+                const auto checkpoint_sessions = program.context_cache_options().checkpoint_sessions;
+                if (checkpoint_sessions) {
+                    std::vector<std::size_t> protected_indices;
+                    std::vector<PlanningOwnerId> protected_owner_ids;
+                    protected_indices.reserve(owner_policies.size());
+                    protected_owner_ids.reserve(owner_policies.size());
+                    for (std::size_t i = 0; i < protected_owner_flags.size(); ++i) {
+                        if (protected_owner_flags[i] != 0) {
+                            protected_indices.push_back(i);
+                            protected_owner_ids.push_back(owner_policies[i].owner);
+                        }
+                    }
+                    if (protected_owner_ids.size() > *checkpoint_sessions) {
+                        // Rank the protected subset with the tier's canonical recency order
+                        // (stable; ties keep input order), then drop protection on every owner
+                        // beyond the N newest.
+                        const auto ranked = rank_owners_by_recency(
+                            std::span<const MaterializationOwnerPolicy>(owner_policies),
+                            std::span<const PlanningOwnerId>(protected_owner_ids));
+                        for (std::size_t r = *checkpoint_sessions; r < ranked.size(); ++r) {
+                            for (std::size_t k = 0; k < protected_owner_ids.size(); ++k) {
+                                if (protected_owner_ids[k] == ranked[r]) {
+                                    protected_owner_flags[protected_indices[k]] = 0;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (recency_eviction_) {
                 recency_owner_ids = rank_pressure_owners(
                     std::span<const MaterializationOwnerPolicy>(owner_policies),

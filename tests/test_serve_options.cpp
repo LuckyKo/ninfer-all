@@ -2410,16 +2410,29 @@ int main() {
         failures += check(!defaults.derive_session_keys,
                           "derive_session_keys set without checkpoint flags");
     
-        // Defaulting: sessions without context succeeds (context defaults to max_context).
+        // Sessions without a context: context is NOT defaulted (it is derived from the resolved
+        // pool at plan time); only sessions is set. --checkpoint-sessions also selects automatic
+        // KV sizing (pool from free VRAM) unless an explicit --kv-capacity wins.
         {
             const ServeOptions opts =
                 parse({"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4"});
             failures += check(opts.checkpoint_sessions == 4,
                               "sessions not parsed");
-            failures += check(opts.checkpoint_context.has_value(),
-                              "context not defaulted to max_context");
+            failures += check(!opts.checkpoint_context.has_value(),
+                              "context must stay unset when only sessions are named");
             failures += check(opts.derive_session_keys,
                               "derive_session_keys not auto-enabled by --checkpoint-sessions alone");
+            failures += check(opts.kv_capacity.mode == ninfer::KvCapacityMode::Automatic,
+                              "checkpoint-sessions must select automatic KV sizing");
+        }
+        {
+            const ServeOptions opts = parse(
+                {"ninfer-serve", "model.ninfer", "--checkpoint-sessions", "4",
+                 "--kv-capacity", "16384"});
+            failures += check(opts.kv_capacity.mode == ninfer::KvCapacityMode::Explicit,
+                              "explicit --kv-capacity must win over checkpoint-sessions");
+            failures += check(opts.kv_capacity.explicit_tokens == 16384,
+                              "explicit --kv-capacity tokens not preserved");
         }
         // Defaulting: context without sessions succeeds (sessions defaults to 4).
         {
