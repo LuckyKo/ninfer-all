@@ -395,6 +395,7 @@ std::uint32_t PressurePlanningSessionImpl::intern_target(std::uint32_t selected_
             std::cerr << "[pressure] DECISION cand=" << selected_candidate
                       << " root=" << (root_maximal ? 1 : 0)
                       << " | owner=" << victim_owner.id.value
+                      << " protected=" << (victim_owner.protected_ ? "YES" : "NO")
                       << " | choice=" << (is_evict ? "EVICT" : "DEMOTE") << '\n';
         }
     }
