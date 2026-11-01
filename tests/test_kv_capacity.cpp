@@ -77,11 +77,27 @@ int main() {
 
     bool insufficient_rejected = false;
     try {
-        (void)ninfer::runtime::resolve_kv_capacity(ninfer::KvCapacityPolicy::automatic(50), curve,
-                                                   1049);
+        (void)ninfer::runtime::resolve_kv_capacity(
+            ninfer::KvCapacityPolicy::automatic(50), curve, 999);
     } catch (const std::invalid_argument&) { insufficient_rejected = true; }
     failures += check(insufficient_rejected,
                       "automatic KV capacity accepted less than the minimum reservation");
+
+    // The requested headroom is a preference, not a hard floor. When it does not fit alongside the
+    // minimum reservation but the reservation itself does, it is clamped to what the device affords
+    // and the pool sized to the minimum, not refused. This is the 2x16 GiB startup regression.
+    try {
+        const auto clamped = ninfer::runtime::resolve_kv_capacity(
+            ninfer::KvCapacityPolicy::automatic(500), curve, 1200);
+        failures += check(clamped.main_page_groups == 2 &&
+                              clamped.runtime_reservation_bytes == 1000 &&
+                              clamped.planned_slack_bytes == 200,
+                          "automatic KV capacity did not clamp the requested headroom to what fits");
+    } catch (const std::invalid_argument&) {
+        failures += check(false,
+                          "automatic KV capacity refused to start when the requested headroom did "
+                          "not fit alongside the minimum reservation");
+    }
 
     // A model split across devices: each holds its own layers' KV, so a page group costs each a
     // different amount, and the capacity is the smallest any one allows.
@@ -112,6 +128,33 @@ int main() {
     failures += check(free_rank.main_page_groups == 11 && free_rank.binding_rank == 0,
                       "a device without KV constrained the capacity");
     split.extra_ranks[0].bytes_per_additional_main_page_group = 300;
+
+    // A symmetric two-device rig where each device can hold its own minimum reservation but not the
+    // requested headroom: the headroom must be clamped on every device, not just the primary, or the
+    // engine still refuses to start (the failure is merely relocated to device 1). This is the 2x16 GiB
+    // startup regression on a real multi-device rig.
+    ninfer::runtime::SequenceCapacityCurve tight{
+        .main_page_tokens                     = 64,
+        .minimum_main_page_groups             = 2,
+        .maximum_main_page_groups             = 6,
+        .minimum_device_reservation_bytes     = 1000,
+        .bytes_per_additional_main_page_group = 100,
+        .extra_ranks                          = {{.minimum_device_reservation_bytes     = 500,
+                                                  .bytes_per_additional_main_page_group = 300}},
+    };
+    const std::size_t tight_available[] = {700};
+    try {
+        const auto both_clamped = ninfer::runtime::resolve_kv_capacity(
+            ninfer::KvCapacityPolicy::automatic(500), tight, 1200, tight_available);
+        failures += check(both_clamped.main_page_groups == 2 &&
+                              both_clamped.extra_rank_reservation_bytes.size() == 1 &&
+                              both_clamped.extra_rank_reservation_bytes[0] == 500,
+                          "automatic KV capacity did not clamp the requested headroom on a further device");
+    } catch (const std::invalid_argument&) {
+        failures += check(false,
+                          "automatic KV capacity refused to start when the requested headroom did "
+                          "not fit on a further device");
+    }
 
     // A failure names the device that could not hold the plan.
     const auto names_device = [&](auto&& call, const char* device) {

@@ -165,6 +165,9 @@ KvCapacityResolution resolve_on_curve(const KvCapacityPolicy& policy,
     std::uint32_t pages         = curve.minimum_main_page_groups;
     std::size_t capacity_budget = available_runtime_bytes;
     std::size_t binding_rank_of_pages = 0;
+    // Hoisted above the switch: the post-switch per-rank reservation checks also consume it, and a
+    // case-local declaration would be skipped by the 'default' label (MSVC C2361).
+    std::size_t effective_headroom    = 0;
     switch (policy.mode) {
     case KvCapacityMode::Explicit:
         if (policy.automatic_headroom_bytes != 0) {
@@ -173,14 +176,15 @@ KvCapacityResolution resolve_on_curve(const KvCapacityPolicy& policy,
         pages = explicit_page_groups(policy, curve);
         break;
     case KvCapacityMode::Automatic:
-        if (available_runtime_bytes < policy.automatic_headroom_bytes) {
-            throw std::invalid_argument(
-                "automatic KV headroom requires " +
-                std::to_string(policy.automatic_headroom_bytes) + " bytes, but only " +
-                std::to_string(available_runtime_bytes) + " bytes are available after weights" +
-                hint);
-        }
-        capacity_budget -= policy.automatic_headroom_bytes;
+        // The automatic headroom is a preference, not a hard floor: reserve only as much as the
+        // device can afford on top of the mandatory minimum reservation. That reservation is the
+        // real floor, and the engine can only fail to start when it does not fit at all.
+        effective_headroom = std::min(
+            policy.automatic_headroom_bytes,
+            available_runtime_bytes > curve.minimum_device_reservation_bytes
+                ? available_runtime_bytes - curve.minimum_device_reservation_bytes
+                : std::size_t{0});
+        capacity_budget -= effective_headroom;
         if (capacity_budget < curve.minimum_device_reservation_bytes) {
             throw std::invalid_argument(
                 "minimum Engine runtime reservation requires " +
@@ -200,8 +204,8 @@ KvCapacityResolution resolve_on_curve(const KvCapacityPolicy& policy,
             for (std::size_t index = 0; index < curve.extra_ranks.size(); ++index) {
                 const RankCapacityCurve& rank = curve.extra_ranks[index];
                 const std::size_t available   = extra_rank_available_bytes[index];
-                if (available < policy.automatic_headroom_bytes ||
-                    available - policy.automatic_headroom_bytes <
+                if (available < effective_headroom ||
+                    available - effective_headroom <
                         rank.minimum_device_reservation_bytes) {
                     throw std::invalid_argument(
                         "minimum Engine runtime reservation requires " +
@@ -214,7 +218,7 @@ KvCapacityResolution resolve_on_curve(const KvCapacityPolicy& policy,
                 // A device that holds no KV does not limit how many pages fit.
                 if (rank.bytes_per_additional_main_page_group == 0) { continue; }
                 const std::size_t rank_additional =
-                    (available - policy.automatic_headroom_bytes -
+                    (available - effective_headroom -
                      rank.minimum_device_reservation_bytes) /
                     rank.bytes_per_additional_main_page_group;
                 const std::uint64_t rank_candidate =
@@ -248,7 +252,7 @@ KvCapacityResolution resolve_on_curve(const KvCapacityPolicy& policy,
         // Explicit capacity is not reduced by headroom on any device; automatic already was.
         const std::size_t budget =
             policy.mode == KvCapacityMode::Automatic
-                ? extra_rank_available_bytes[index] - policy.automatic_headroom_bytes
+                ? extra_rank_available_bytes[index] - effective_headroom
                 : extra_rank_available_bytes[index];
         if (need > budget) {
             throw std::invalid_argument("requested Engine runtime reservation requires " +
