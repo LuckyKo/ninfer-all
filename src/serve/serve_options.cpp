@@ -2176,6 +2176,9 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
 	        if (options.checkpoint_sessions && !options.checkpoint_context) {
 	            options.checkpoint_context = options.max_context;
 	        }
+	        // Session-key derivation is required for the LRU protection that keeps
+	        // checkpoint sessions alive across pressure cycles. Enable it implicitly.
+	        options.derive_session_keys = true;
 	        // Both are whole-tier ceilings; the budget is the one host RAM ceiling.
 	        if (host_cache_budget_explicit) {
 	            throw std::invalid_argument(

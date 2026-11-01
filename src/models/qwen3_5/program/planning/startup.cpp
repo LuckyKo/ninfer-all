@@ -1800,24 +1800,35 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         // derive the device-side capacity (device_state_slots,
         // max_private_continuations, kv_capacity) but keep the Hybrid host
         // layout (host fields stay 0 — the backend manages host KV itself).
-        if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
-            resolve_checkpoint_space(impl->context_cache, impl->capacity,
-                                     impl->max_concurrency,
-                                     impl->persistent.host_kv_text_page_stride,
-                                     impl->persistent.state_images.host.image_bytes,
-                                     impl->kv_capacity);
-            impl->context_cache.host_state_slots       = 0;
-            impl->context_cache.host_kv_capacity_bytes = 0;
-        }
-    } else if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
-	        // The checkpoint space: N conversations of M tokens each. Priced from this plan's
-	        // own Host page stride and StateImage cost, so the space is what the model
-	        // actually charges for it, not a MiB figure the operator had to guess.
-            resolve_checkpoint_space(impl->context_cache, impl->capacity,
-                                     impl->max_concurrency,
-                                     impl->persistent.host_kv_text_page_stride,
-                                     impl->persistent.state_images.host.image_bytes,
-                                     impl->kv_capacity);
+	        if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
+	            const auto prev_slots = impl->context_cache.device_state_slots.value_or(0);
+	            resolve_checkpoint_space(impl->context_cache, impl->capacity,
+	                                     impl->max_concurrency,
+	                                     impl->persistent.host_kv_text_page_stride,
+	                                     impl->persistent.state_images.host.image_bytes,
+	                                     impl->kv_capacity);
+	            impl->context_cache.host_state_slots       = 0;
+	            impl->context_cache.host_kv_capacity_bytes = 0;
+	            // The checkpoint derivation may have raised device_state_slots above the hybrid
+	            // default that sized the StateImage pool; recompute the persistent layout so the
+	            // slot count matches.
+	            if (impl->context_cache.device_state_slots.value_or(0) != prev_slots) {
+	                impl->persistent = persistent_layout(*impl);
+	            }
+	        }
+	    } else if (impl->context_cache.checkpoint_sessions && impl->context_cache.checkpoint_context) {
+		        // The checkpoint space: N conversations of M tokens each. Priced from this plan's
+		        // own Host page stride and StateImage cost, so the space is what the model
+		        // actually charges for it, not a MiB figure the operator had to guess.
+	            const auto prev_slots = impl->context_cache.device_state_slots.value_or(0);
+	            resolve_checkpoint_space(impl->context_cache, impl->capacity,
+	                                     impl->max_concurrency,
+	                                     impl->persistent.host_kv_text_page_stride,
+	                                     impl->persistent.state_images.host.image_bytes,
+	                                     impl->kv_capacity);
+	            if (impl->context_cache.device_state_slots.value_or(0) != prev_slots) {
+	                impl->persistent = persistent_layout(*impl);
+	            }
 	    } else if (impl->context_cache.host_cache_budget_bytes) {
         // The budget is resolved on the finished layout, before anything consumes the plan's
         // context-cache shape: the Program sizes its Host pools from it and the Engine publishes
@@ -2070,10 +2081,11 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	    if (!cache.kv_capacity_explicit) {
         kv_capacity_tokens = context;
 	    }
-	    // Active lanes + restorable checkpoints need device state slots.
-	    if (!cache.device_state_slots) {
-	        cache.device_state_slots = max_concurrency + sessions;
-	    }
+		    // Active lanes + restorable checkpoints need device state slots. The hybrid default
+		    // (concurrency + 1 or 2) is a floor, not an explicit override: the checkpoint derivation
+		    // must win when it asks for more.
+		    cache.device_state_slots =
+		        std::max(cache.device_state_slots.value_or(0), max_concurrency + sessions);
 		// Keep the intent fields: the plan carries the effective capacity it derived, and the
 		// checkpoint-session intent is preserved so the pressure planner can protect the reserved
 		// bound sessions (and a --checkpoint-trace can report them).

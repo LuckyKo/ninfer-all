@@ -2403,6 +2403,12 @@ int main() {
                    "--checkpoint-context", "128"});
         failures += check(pair.checkpoint_sessions == 4, "checkpoint_sessions not parsed");
         failures += check(pair.checkpoint_context == 128, "checkpoint_context not parsed");
+        failures += check(pair.derive_session_keys,
+                          "derive_session_keys not auto-enabled by --checkpoint-sessions");
+
+        // derive_session_keys stays false when checkpoint flags are absent.
+        failures += check(!defaults.derive_session_keys,
+                          "derive_session_keys set without checkpoint flags");
     
         // Defaulting: sessions without context succeeds (context defaults to max_context).
         {
@@ -2412,6 +2418,8 @@ int main() {
                               "sessions not parsed");
             failures += check(opts.checkpoint_context.has_value(),
                               "context not defaulted to max_context");
+            failures += check(opts.derive_session_keys,
+                              "derive_session_keys not auto-enabled by --checkpoint-sessions alone");
         }
         // Defaulting: context without sessions succeeds (sessions defaults to 4).
         {
@@ -2421,6 +2429,8 @@ int main() {
                               "sessions not defaulted to 4");
             failures += check(opts.checkpoint_context == 128,
                               "context not parsed");
+            failures += check(opts.derive_session_keys,
+                              "derive_session_keys not auto-enabled by --checkpoint-context alone");
         }
     
         // Range: sessions must be in [1, 64].

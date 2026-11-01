@@ -499,7 +499,8 @@ EngineOptions normalize_engine_options(EngineOptions options) {
         // The hybrid tree keeps no catalog of owners: every lane holds one active continuation
         // and retained context lives in the Program's prefix index. The Legacy Host pools are
         // replaced by the hybrid slab pool.
-        cache.device_state_slots                = hybrid.device_snapshot_slots;
+	        cache.device_state_slots = std::max(*hybrid.device_snapshot_slots,
+	                                            cache.device_state_slots.value_or(0));
         cache.max_cache_markers_per_request     = cache.max_cache_markers_per_request.value_or(4U);
         cache.max_private_continuations         = concurrency;
         cache.max_shared_prefixes               = 0;
