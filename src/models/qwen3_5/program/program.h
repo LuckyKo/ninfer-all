@@ -704,6 +704,9 @@ public:
     // `spared_ranks` lists recency ranks inside the sacrificed tail that the rung keeps anyway:
     // the admission planner spares every sacrificed owner whose eviction the rung does not need.
     // With `demote_kept` false, owners outside the tail are left in place instead of demoted.
+    // A sacrificed protected (LiveSession) owner demotes to the restorable host tier instead of
+    // evicting, so "protected" means demote-preference only; the LRU orders every owner by
+    // recency and sheds the coldest first.
     [[nodiscard]] PressureTargetHandle
     recency_maximal_target(runtime::PlanningCandidateId candidate, std::uint32_t sacrifice_oldest,
                            std::span<const std::uint32_t> spared_ranks = {},

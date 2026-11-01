@@ -2061,8 +2061,10 @@ struct PressurePlanningSessionImpl {
         const SharedPrefixHandle* shared_handle  = nullptr;
         runtime::PlanningOwnerId id;
         bool shared = false;
-        // A protected owner (bound checkpoint session) the escape-hatch ladder must never
-        // sacrifice; it carries the sentinel recency rank and is excluded from ranked_owner_count_.
+        // A protected owner (bound checkpoint session) is ranked by recency like every other
+        // owner; when the ladder must sacrifice it, it demotes to the restorable host tier
+        // (preserve_choice) rather than evicting. "Protected" governs the demote-vs-evict
+        // preference only, not LRU exclusion.
         bool protected_ = false;
     };
 
@@ -2154,8 +2156,9 @@ struct PressurePlanningSessionImpl {
     [[nodiscard]] bool owner_eviction_licensed(std::uint32_t owner_index) const {
         if (owner_index >= recency_rank_.size() || eviction_licence_count_ == 0) { return false; }
         const std::int32_t rank = recency_rank_[owner_index];
-        // A protected owner carries the sentinel rank and is never licensed for full eviction.
-        if (rank == runtime::kProtectedOwnerRecencyRank) { return false; }
+        // A protected (LiveSession) owner demotes to the restorable host tier when sacrificed, so
+        // it is never licensed for full eviction.
+        if (owners[owner_index].protected_) { return false; }
         if (rank < 0) { return true; }
         return static_cast<std::uint32_t>(rank) >= ranked_owner_count_ - eviction_licence_count_ &&
                std::find(licence_spared_ranks_.begin(), licence_spared_ranks_.end(),
@@ -2169,13 +2172,16 @@ struct PressurePlanningSessionImpl {
     [[nodiscard]] qwen3_5::PressureTargetHandle
     maximal_target(runtime::PlanningCandidateId candidate);
     // Escape-hatch recency-ladder rung. For `sacrifice_oldest` = k, the k oldest ranked owners
-    // (private and shared, by recency rank) are fully evicted, and every other owner is kept — a
-    // kept owner frees its device resources through a demote-to-host outcome wherever Host can
-    // take it (keeping its host copy). Whether the sacrifice frees enough device and host capacity
-    // is the rung's adoption check, so a pool without a host tier still expresses "evict the k
-    // oldest and keep the rest". The ladder walks k = 0..R-1 (most-preserving first) and, if no
-    // rung is adoptable, the caller falls back to `root_maximal_target` (k = R: clear everything),
-    // the guaranteed liveness backstop.
+    // (private and shared, by recency rank) give up their device KV, and every other owner is
+    // kept — a kept owner frees its device resources through a demote-to-host outcome wherever
+    // Host can take it (keeping its host copy). A sacrificed protected (LiveSession) owner
+    // demotes to the restorable host tier instead of evicting, so "protected" means
+    // demote-preference only; the LRU still orders every owner by recency and sheds the coldest
+    // first. Whether the sacrifice frees enough device and host capacity is the rung's adoption
+    // check, so a pool without a host tier still expresses "evict the k oldest and keep the
+    // rest". The ladder walks k = 0..R-1 (most-preserving first) and, if no rung is adoptable,
+    // the caller falls back to `root_maximal_target` (k = R: clear everything), the guaranteed
+    // liveness backstop.
     [[nodiscard]] qwen3_5::PressureTargetHandle
     recency_maximal_target(runtime::PlanningCandidateId candidate, std::uint32_t sacrifice_oldest,
                            std::span<const std::uint32_t> spared_ranks = {},
@@ -2266,11 +2272,11 @@ struct PressurePlanningSessionImpl {
     std::vector<runtime::PlanningCandidateId> candidate_ids;
     std::vector<Owner> owners;
     // Parallel to `owners`; recency rank in the caller's order over private and shared owners
-    // (0 = most recently hit or published), or -1 for an owner left out of it. Orders the
-    // escape-hatch sacrifice: the oldest ranked owner (highest rank) gives up its host copy first.
-    // A protected owner (bound checkpoint session) carries the sentinel
-    // runtime::kProtectedOwnerRecencyRank, never enters the sacrifice tail, and is excluded from
-    // ranked_owner_count_ (which counts only unprotected ranked owners).
+    // (0 = most recently hit or published), or -1 for an owner left out of it. EVERY owner —
+    // including a protected LiveSession owner — is ranked, so the escape-hatch ladder orders all
+    // owners by recency and sheds the coldest first. "Protected" governs only the demote-vs-evict
+    // preference (a LiveSession owner demotes to the restorable host tier instead of evicting);
+    // it is NOT an LRU exclusion.
     std::vector<std::int32_t> recency_rank_;
     // A caller that passes no recency order keeps the economic search alone: no demote-to-host
     // preserve outcomes, and full eviction stays reachable for every owner.

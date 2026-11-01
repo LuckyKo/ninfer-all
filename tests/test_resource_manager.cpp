@@ -1465,22 +1465,18 @@ FakePressurePlanningSession::FakePressurePlanningSession(
     std::sort(owners_.begin(), owners_.end(),
               [](const Owner& left, const Owner& right) { return left.id.value < right.id.value; });
     recency_rank_.assign(owners_.size(), -1);
-    // `recency_order` is most-recent-first (like the real rank_owners_by_recency). Unprotected
-    // owners are re-ranked contiguously in that order (0 = most recent) so the ladder tail is a
-    // contiguous suffix of them only; protected owners get the sentinel rank and are skipped, so
-    // an unprotected owner's rank is never inflated by a protected owner preceding it.
-    std::int32_t next_unprotected_rank = 0;
+    // `recency_order` is most-recent-first (like the real rank_owners_by_recency). EVERY owner —
+    // including protected LiveSession owners — is ranked contiguously (0 = most recent), so the
+    // ladder orders all owners by recency and sheds the coldest first. "Protected" governs only
+    // the demote-vs-evict preference, not LRU exclusion.
+    std::int32_t next_rank = 0;
     for (const auto& ranked_id : recency_order) {
         const auto found_owner = std::find_if(
             owners_.begin(), owners_.end(),
             [&ranked_id](const Owner& owner) { return owner.id == ranked_id; });
         if (found_owner == owners_.end()) { continue; }
         const std::size_t index = static_cast<std::size_t>(found_owner - owners_.begin());
-        if (owners_[index].protected_) {
-            recency_rank_[index] = ninfer::runtime::kProtectedOwnerRecencyRank;
-            continue;
-        }
-        recency_rank_[index] = next_unprotected_rank++;
+        recency_rank_[index] = next_rank++;
         ++ranked_owner_count_;
     }
     program.observed_recency_ids.clear();
@@ -1673,7 +1669,7 @@ void FakePressurePlanningSession::set_eviction_licence(
 bool FakePressurePlanningSession::owner_eviction_licensed(std::uint32_t owner_index) const {
     if (owner_index >= recency_rank_.size() || eviction_licence_count_ == 0) { return false; }
     const std::int32_t rank = recency_rank_[owner_index];
-    if (rank == ninfer::runtime::kProtectedOwnerRecencyRank) { return false; }
+    if (owners_[owner_index].protected_) { return false; }
     if (rank < 0) { return true; }
     return static_cast<std::uint32_t>(rank) >= ranked_owner_count_ - eviction_licence_count_ &&
            std::find(licence_spared_ranks_.begin(), licence_spared_ranks_.end(),
@@ -1703,26 +1699,26 @@ FakePressureTargetHandle FakePressurePlanningSession::recency_maximal_target(
     for (std::size_t index = 0; index < owners_.size(); ++index) {
         const auto& alternatives = options_[selected][index];
         const std::int32_t rank  = recency_rank_[index];
-        // The rung fully evicts the sacrificed (oldest ranked, or unranked) owners, keeps every
-        // other owner as it is, and demotes a kept private owner when a non-evict (demote) outcome
-        // exists. Keeping is choice 0: whether the sacrifice frees enough is what adoption
-        // decides.
-        const bool protected_owner = rank == ninfer::runtime::kProtectedOwnerRecencyRank;
-        const bool in_tail =
-            !protected_owner && (rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count);
+        // Every owner is ranked by recency (0 = most recent); the rung gives up the
+        // `sacrifice_oldest` coldest (rank >= demote_count). A rank in `spared_ranks` is kept
+        // even inside the sacrificed tail; a rank -1 (not in the recency order) is always
+        // sacrificed.
+        const bool in_tail = rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count;
         const bool spared  = in_tail && rank >= 0 &&
-                             std::find(spared_ranks.begin(), spared_ranks.end(),
-                                       static_cast<std::uint32_t>(rank)) != spared_ranks.end();
-        // A spared owner stays at the baseline here. (The real session demotes it with the other
-        // kept owners; this fake's expansion ignores the eviction licence, so a costlier spared
-        // owner would let it reach evictions the real search cannot.)
+                              std::find(spared_ranks.begin(), spared_ranks.end(),
+                                        static_cast<std::uint32_t>(rank)) != spared_ranks.end();
+        // A kept owner (spared, or outside the sacrificed tail) stays at the baseline (choice 0).
+        // A sacrificed owner: a protected (LiveSession) owner demotes to the restorable host
+        // tier when that outcome exists and demote is active; a non-protected owner evicts.
         std::uint16_t choice = static_cast<std::uint16_t>(alternatives.size());
-        if (spared) {
+        if (spared || !in_tail) {
             choice = 0U;
-        } else if (!in_tail) {
-            choice = demote_kept && alternatives.size() > 1U && !alternatives[0].evicts_continuation
+        } else {
+            const bool can_demote =
+                demote_kept && alternatives.size() > 1U && !alternatives[0].evicts_continuation;
+            choice = (owners_[index].protected_ && can_demote)
                          ? static_cast<std::uint16_t>(1)
-                         : 0U;
+                         : static_cast<std::uint16_t>(alternatives.size());
         }
         rung.choices[index] = choice;
     }
@@ -3566,10 +3562,10 @@ void test_incremental_eviction_is_licensed_by_the_lru_tail() {
             "an unlicensed admission still reached incremental eviction");
 }
 
-void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
-    // A bound checkpoint session is a protected owner (sentinel recency rank). When an
-    // unprotected owner can cover the eviction licence, the protected owner must never be
-    // sacrificed: it is excluded from the ranked count and from the licensed LRU tail.
+void test_lru_spare_hottest_owner_when_cold_unprotected_covers() {
+    // A bound checkpoint session is a protected owner, ranked by recency like every other
+    // owner. When the cold unprotected owner covers the eviction licence, the hot protected
+    // owner stays spared: "protected" now means demote-preference only, not LRU exclusion.
     FakeProgram program;
     program.private_pressure_alternatives = 1;
     std::array<FakeContinuationHandle, 2> handles{FakeContinuationHandle(1, 0),
@@ -3577,10 +3573,12 @@ void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
     std::array<const FakeContinuationHandle*, 2> private_owners{&handles[0], &handles[1]};
     std::array<PlanningOwnerId, 2> private_owner_ids{PlanningOwnerId{.value = 0},
                                                      PlanningOwnerId{.value = 1}};
-    // Owner 0 is the most recently hit, owner 1 the oldest. Owner 1 is the protected
-    // checkpoint session; owner 0 is the unprotected owner that can cover the deficit.
-    std::array<PlanningOwnerId, 2> recency_order{PlanningOwnerId{.value = 0},
-                                                 PlanningOwnerId{.value = 1}};
+    // Owner 1 (the protected checkpoint session) is the most recently hit; owner 0 (unprotected)
+    // is the oldest. Under recency-ordered LRU the evictable tail is the coldest owner, so the
+    // unprotected owner 0 covers the deficit by being evicted while the hot protected session
+    // (owner 1) is spared. "Protected" now means demote-preference only, not LRU exclusion.
+    std::array<PlanningOwnerId, 2> recency_order{PlanningOwnerId{.value = 1},
+                                                 PlanningOwnerId{.value = 0}};
     std::array<std::uint8_t, 2> protected_owner_flags{0, 1};
     FakeAdmissionCandidate candidate;
     const std::array<const FakeAdmissionCandidate*, 1> candidates{&candidate};
@@ -3595,10 +3593,10 @@ void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
     require(session.eviction_licensed(0),
             "the unprotected owner that covers the deficit must stay evictable");
     require(!session.eviction_licensed(1),
-            "a protected owner must never be sacrificed while an unprotected owner can cover");
+            "the hottest owner is spared; the coldest is sacrificed");
 
     // Rank-inflation counterexample: a protected owner (id=1) is MORE recent than an
-    // unprotected one (id=0). Ranks must be contiguous over the *unprotected* owners only, so a
+    // unprotected one (id=0). Ranks are contiguous over ALL owners (0 = most recent), so a
     // protected owner preceding an unprotected one must not inflate the latter's rank.
     {
         FakeProgram program2;
@@ -3623,9 +3621,9 @@ void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
             candidates2, candidate_ids2, private_owners2, private_owner_ids2, {}, {},
             recency_order2, protected_owner_flags2);
 
-        // Contiguous ranks over the unprotected owners: id=0 -> 0, id=2 -> 1 (id=1 protected).
-        // A licence of 1 evicts ONLY the oldest unprotected owner (id=2); the more-recent
-        // unprotected owner (id=0) and the protected owner (id=1) stay.
+        // Contiguous ranks over ALL owners: id=1 -> 0, id=0 -> 1, id=2 -> 2 (id=1 protected).
+        // A licence of 1 evicts ONLY the coldest owner (id=2); the more-recent unprotected
+        // owner (id=0) and the protected owner (id=1) stay.
         session2.set_eviction_licence(1);
         require(!session2.eviction_licensed(0),
                 "a more-recent unprotected owner must not be inflated into the sacrifice tail");
@@ -3642,7 +3640,7 @@ void test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers() {
         require(session2.eviction_licensed(2), "the oldest unprotected owner stays evictable");
     }
 }
-	
+
 
 void test_escape_hatch_sacrifices_oldest_first_and_demotes_the_rest() {
     // Three catalogued private owners published in the order a, b, c, so their recency ranks are
@@ -6136,6 +6134,58 @@ void test_checkpoint_session_retention_is_capped_to_the_n_most_recent() {
     require(protected_count == N, "protected_owner_flags must contain exactly N ones (top-N cap)");
 }
 
+void test_ladder_demotes_cold_protected_owners_and_keeps_the_hot_one() {
+    // T1 (recency-ordered LRU keep/demote): three bound LiveSession owners, all protected.
+    // Before the rework the LRU was inoperative for them (sentinel rank), so a full device pool
+    // + a near-full candidate reached only the destructive root clear-all (all evicted,
+    // persist=none). Now every owner is ranked by recency, so the ladder keeps the hottest
+    // protected owner on device (choice 0) and demotes the colder ones to the host tier
+    // (choice 1) instead of evicting them — the hot main session survives, the cold ones stay
+    // restorable. No special knob; driven purely by recency.
+    FakeProgram program;
+    program.private_pressure_alternatives = 1; // a non-evict (demote) alternative exists
+    std::array<FakeContinuationHandle, 3> handles{
+        FakeContinuationHandle(1, 0), FakeContinuationHandle(2, 0), FakeContinuationHandle(3, 0)};
+    std::array<const FakeContinuationHandle*, 3> private_owners{
+        &handles[0], &handles[1], &handles[2]};
+    std::array<PlanningOwnerId, 3> private_owner_ids{
+        PlanningOwnerId{.value = 0}, PlanningOwnerId{.value = 1}, PlanningOwnerId{.value = 2}};
+    // Recency: id=2 (hottest) first, then id=1, then id=0 (coldest). All three are protected.
+    std::array<PlanningOwnerId, 3> recency_order{
+        PlanningOwnerId{.value = 2}, PlanningOwnerId{.value = 1}, PlanningOwnerId{.value = 0}};
+    std::array<std::uint8_t, 3> protected_owner_flags{1, 1, 1};
+    FakeAdmissionCandidate candidate;
+    const std::array<const FakeAdmissionCandidate*, 1> candidates{&candidate};
+    const std::array<PlanningCandidateId, 1> candidate_ids{PlanningCandidateId{.value = 0}};
+    auto session = program.begin_pressure_planning(candidates, candidate_ids, private_owners,
+                                                   private_owner_ids, {}, {}, recency_order,
+                                                   protected_owner_flags);
+    // Sacrifice the two coldest protected owners: the LRU keeps the single hottest on device
+    // (choice 0) and demotes the two colder ones to the restorable host tier (choice 1) — no
+    // special knob, driven purely by recency. A sacrificed LiveSession owner demotes (not evicts)
+    // because "protected" now means demote-preference only.
+    const auto handle =
+        session.recency_maximal_target(candidate_ids[0], 2, {}, /*demote_kept=*/true);
+    const auto& outcomes = session.assess(handle).assessment().owner_outcomes;
+    // The hottest owner is kept on device (choice 0, absent from the outcomes); the two colder
+    // owners are demoted to the host tier (choice 1), so their KV stays restorable rather than
+    // cleared with persist=none.
+    require(outcomes.size() == 2,
+            "the two colder protected owners are demoted (kept owner is choice 0, absent)");
+    // Verify the LRU demoted the two COLDEST owners (id 0, id 1) and kept the hottest (id 2); a
+    // bug that kept the coldest and demoted the hottest must fail here.
+    std::vector<std::uint32_t> demoted;
+    demoted.reserve(outcomes.size());
+    for (const auto& outcome : outcomes) {
+        demoted.push_back(outcome.owner.value);
+        require(outcome.disposition != VictimDisposition::Evicted,
+                "a protected LiveSession owner must be kept or demoted, never evicted");
+    }
+    std::sort(demoted.begin(), demoted.end());
+    require(demoted[0] == 0 && demoted[1] == 1,
+            "the LRU must demote the two coldest owners (id 0, 1) and keep the hottest (id 2)");
+}
+
 int main() {
     TimerResolution timer_resolution;
     run_test("state transfer payload statistics", test_state_transfer_statistics_use_payload_bytes);
@@ -6278,8 +6328,8 @@ int main() {
              test_publication_counts_as_recency_for_the_ladder);
     run_test("incremental eviction is LRU-licensed",
              test_incremental_eviction_is_licensed_by_the_lru_tail);
-    run_test("protected owner is not sacrificed when an unprotected owner covers",
-             test_protected_owner_is_not_sacrificed_when_an_unprotected_owner_covers);
+    run_test("LRU spares the hottest owner when a cold unprotected owner covers",
+             test_lru_spare_hottest_owner_when_cold_unprotected_covers);
     run_test("escape hatch sacrifices oldest first and demotes the rest",
              test_escape_hatch_sacrifices_oldest_first_and_demotes_the_rest);
     run_test("escape hatch ranks shared prefixes with private owners",
@@ -6306,6 +6356,8 @@ int main() {
              test_idle_retained_owner_is_reclaimed_before_admission_is_refused);
     run_test("checkpoint session retention is capped to the N most recent",
              test_checkpoint_session_retention_is_capped_to_the_n_most_recent);
+    run_test("ladder demotes cold protected owners and keeps the hot one",
+             test_ladder_demotes_cold_protected_owners_and_keeps_the_hot_one);
     if (failures != 0) { return 1; }
     std::cout << "ok\n";
     return 0;

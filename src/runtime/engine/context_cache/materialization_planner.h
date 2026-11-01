@@ -24,11 +24,6 @@
 
 namespace ninfer::runtime {
 
-// Sentinel recency rank for a protected owner (a bound checkpoint session): the escape-hatch
-// ladder never places it in the sacrifice tail. Distinct from -1, which means "left out of the
-// recency order and always sacrificed".
-inline constexpr std::int32_t kProtectedOwnerRecencyRank = -2;
-
 struct MaterializationCheckpointPolicy {
     PlanningOwnerId owner;
     CheckpointRef checkpoint;
@@ -407,7 +402,7 @@ public:
             // admission needs released is the most recent one, it is the only adoptable count, and
             // sparing then keeps every older owner the admission does not need. Only when even it
             // cannot be adopted does the caller fall back to the clear-all backstop.
-            if (lo == ranked && (ranked == 0 || !adoptable_any(ranked))) { return std::nullopt; }
+            if (lo == ranked && !adoptable_any(lo)) { return std::nullopt; }
             LadderRung rung;
             rung.sacrifice   = lo;
             rung.demote_kept = demote_adoptable[lo] >= 0
