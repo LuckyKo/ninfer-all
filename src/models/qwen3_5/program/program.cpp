@@ -356,6 +356,10 @@ RequestBasePlan Program::plan_request(const PreparedPrompt& prompt,
     return impl_->plan_request(PreparedPromptAccess::view(prompt), options, engine_anchors);
 }
 
+const ContextCacheOptions& Program::context_cache_options() const noexcept {
+    return impl_->context_cache;
+}
+
 std::vector<float> Program::causal_score(PreparedPrompt&& prompt, std::uint32_t first_target) {
     if (impl_->experts) { impl_->experts->check(); }
     auto result = impl_->causal_score(PreparedPromptAccess::take(std::move(prompt)), first_target);
