@@ -99,22 +99,19 @@ PressurePlanningSessionImpl::PressurePlanningSessionImpl(
     }
 	recency_rank_.assign(owners.size(), -1);
 	// `recency_order` is ranked most-recent-first by the caller (rank_owners_by_recency over the
-	// private and shared owners). Unprotected owners are re-ranked contiguously in that recency
-	// order (0 = most recent) so the escape-hatch sacrifice tail is a contiguous suffix of *them
-	// only*; protected owners (bound checkpoint sessions) carry the sentinel rank and are skipped
-	// here, so an unprotected owner's rank is never inflated by a protected owner preceding it.
-	std::int32_t next_unprotected_rank = 0;
+	// private and shared owners). EVERY owner — including protected LiveSession owners — is ranked
+	// contiguously in that recency order (0 = most recent), so the escape-hatch ladder orders them
+	// by recency and sheds the coldest first. "Protected" (a bound checkpoint session) governs only
+	// the demote-vs-evict preference (a LiveSession owner demotes to the restorable host tier
+	// instead of evicting); it is NOT an LRU exclusion. See `recency_maximal_target`.
+	std::int32_t next_rank = 0;
 	for (const auto& ranked_id : recency_order) {
 		const auto found_owner = std::find_if(
 		    owners.begin(), owners.end(),
 		    [&ranked_id](const Owner& owner) { return owner.id == ranked_id; });
 		if (found_owner == owners.end()) { continue; }
 		const std::size_t index = static_cast<std::size_t>(found_owner - owners.begin());
-		if (owners[index].protected_) {
-			recency_rank_[index] = runtime::kProtectedOwnerRecencyRank;
-			continue;
-		}
-		recency_rank_[index] = next_unprotected_rank++;
+		recency_rank_[index] = next_rank++;
 		++ranked_owner_count_;
 	}
     // Until the admission planner narrows it, the whole recency order stays evictable. The
@@ -717,12 +714,13 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
     if (scratch_live) { throw std::logic_error("pressure expansion scratch is live"); }
     const auto selected = candidate_index(id);
     populate_options(selected);
-    // The rung fully evicts the `sacrifice_oldest` oldest ranked owners (highest recency rank;
-    // private and shared share one order), keeps every other owner as it is, and demotes a kept
-    // owner to host when that frees its device resources while keeping the prefix. An owner the
-    // caller left out of the recency order (rank -1) is always sacrificed, and a rank listed in
-    // `spared_ranks` is kept even inside the sacrificed tail. `sacrifice_oldest` >= R means
-    // sacrifice every ranked owner, which the caller instead routes through `root_maximal_target`.
+    // The rung gives up the `sacrifice_oldest` oldest ranked owners (highest recency rank;
+    // private and shared share one order), keeps every other owner as it is, and lets a kept
+    // owner demote to host when that frees its device resources while keeping the prefix. An
+    // owner the caller left out of the recency order (rank -1) is always sacrificed, and a rank
+    // listed in `spared_ranks` is kept even inside the sacrificed tail. `sacrifice_oldest` >= R
+    // means sacrifice every ranked owner, which the caller instead routes through
+    // `root_maximal_target`.
     // Diagnostic: the escape-hatch rung parameters, so the trace can show which rung was tried.
     // NOTE: these [pressure]/[escape-hatch]/[evict] lines use raw std::cerr; concurrent request
     // threads may interleave individual records. Acceptable for grep-based tracing, not for
@@ -743,25 +741,30 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
     choice_scratch.clear();
     for (const auto& victim : candidate_options[selected].victims) {
         const std::int32_t rank = recency_rank_[victim.owner_index];
-        // A protected owner (sentinel rank) never enters the sacrifice tail, so the rung keeps it.
-        const bool protected_owner = rank == runtime::kProtectedOwnerRecencyRank;
-        const bool in_tail =
-            !protected_owner && (rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count);
-        const bool spared       = in_tail && rank >= 0 &&
-                                  std::find(spared_ranks.begin(), spared_ranks.end(),
-                                            static_cast<std::uint32_t>(rank)) != spared_ranks.end();
-        // Keeping an owner is a legal rung outcome: whether the sacrifice frees enough device and
-        // host capacity is what the rung's adoption check decides, so a pool without a host tier
-        // can still express "evict the k oldest and keep the rest" instead of clearing everything.
-        // A spared owner is treated like any other kept owner: demoted with them, or left in
-        // place with them.
-        std::uint16_t choice = victim.eviction_choice;
+        const Owner& victim_owner = owners[victim.owner_index];
+        // Every owner is ranked by recency (0 = most recent); the rung gives up the
+        // `sacrifice_oldest` coldest (rank >= demote_count). A rank in `spared_ranks` is kept
+        // even inside the sacrificed tail; a rank -1 (not in the recency order) is always
+        // sacrificed.
+        const bool in_tail = rank < 0 || static_cast<std::uint32_t>(rank) >= demote_count;
+        const bool spared  = in_tail && rank >= 0 &&
+                              std::find(spared_ranks.begin(), spared_ranks.end(),
+                                        static_cast<std::uint32_t>(rank)) != spared_ranks.end();
+        // A kept owner (spared, or outside the sacrificed tail) stays on device. A sacrificed
+        // owner: a protected (LiveSession) owner demotes to the restorable host tier when that
+        // outcome exists and demote is active; a non-protected owner (or a LiveSession owner
+        // with no host tier) evicts. "Protected" now means demote-preference only, not LRU
+        // exclusion, so the LRU orders every owner by recency and sheds the coldest first.
+        std::uint16_t choice;
         if (spared || !in_tail) {
-            choice = demote_kept && victim.preserve_choice != 0 ? victim.preserve_choice : 0U;
+            choice = 0U;
+        } else {
+            choice = (victim_owner.protected_ && demote_kept && victim.preserve_choice != 0)
+                         ? victim.preserve_choice
+                         : victim.eviction_choice;
         }
         choice_scratch.push_back(choice);
         // Diagnostic: this rung's decision for this victim (0 keeps it in place).
-        const Owner& victim_owner = owners[victim.owner_index];
         const char* choice_name = choice == 0
             ? "KEEP"
             : (choice == victim.eviction_choice ? "EVICT" : "DEMOTE");
@@ -770,15 +773,8 @@ qwen3_5::PressureTargetHandle PressurePlanningSessionImpl::recency_maximal_targe
                       << " | rank=" << rank
                       << " | in_tail=" << (in_tail ? "YES" : "NO")
                       << " | spared=" << (spared ? "YES" : "NO")
-                      << " | protected=" << (protected_owner ? "YES" : "NO")
+                      << " | protected=" << (victim_owner.protected_ ? "YES" : "NO")
                       << " | choice=" << choice_name << '\n';
-            // A protected owner the rung would otherwise have sacrificed (it sits in the LRU
-            // tail) is spared: log it so a checkpoint A->B->A trace shows the session survived.
-            if (protected_owner && !in_tail && sacrifice_oldest > 0) {
-                std::cerr << "[escape-hatch] protected owner=" << victim_owner.id.value
-                          << " spared (kept by rung sacrifice_oldest=" << sacrifice_oldest << ')'
-                          << '\n';
-            }
         }
     }
     // This is a rung of the root escape-hatch fallback, so it carries the same "maximal
