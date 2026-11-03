@@ -2433,7 +2433,15 @@ private:
     }
 
     // Releases the idle private continuation in `slot` through the Program and forgets it.
-    bool release_private_owner(Program& program, std::uint32_t slot) {
+    // When `best_effort` is true, the release goes through the best-effort Program path, which
+    // clears the continuation's shared-prefix references before freeing its KV and state. This is
+    // the only path that can release a parked owner that still references an automatic shared
+    // prefix. On a declined release the moved-out handle is hollow (the move ctor nulls
+    // owner_ and generation_); the entry is cleared only when the Program did not own the
+    // handle before the move. A transient strict-path decline (e.g. fork_pending) leaves the
+    // Program's KV pages orphaned until fail_all_cleanup; the entry is hollowed (a pre-existing
+    // latent leak, not introduced by the drain, which always uses best_effort).
+    bool release_private_owner(Program& program, std::uint32_t slot, bool best_effort = false) {
         CatalogEntry& entry = catalog_[slot];
         if (entry.state != CatalogState::Catalogued || !entry.handle ||
             private_has_active_edge(slot)) {
@@ -2441,11 +2449,24 @@ private:
         }
         const std::uint32_t checkpoints = continuation_checkpoint_count(entry.summary);
         observe_eviction(slot);
-        const auto released = program.release_continuation(std::move(*entry.handle));
-        if (released.status != ConsumeStatus::Consumed) { return false; }
+        // Capture validity before the move: the move nulls owner_, making valid_continuation
+        // return false on the hollow handle.
+        const bool program_owns = program.valid_continuation(*entry.handle);
+        const auto released =
+            program.release_continuation(std::move(*entry.handle), best_effort);
+        if (released.status != ConsumeStatus::Consumed) {
+            // The handle is hollow after the move (owner_ and generation_ are null). Clear the
+            // entry only when the Program did not own it before the move; a strict-path decline
+            // orphans the Program's KV pages until fail_all_cleanup (pre-existing, not drain-
+            // specific: the drain always uses best_effort).
+            if (!program_owns) { clear_catalog_entry(entry); }
+            return false;
+        }
         erase_session_if_owner(entry.id);
         clear_catalog_entry(entry);
         rebuild_prefix_index();
+        // The drain reuses the pressure-eviction counters (a drained owner is indistinguishable
+        // from a pressure-evicted one to the stats reader); tests key on this.
         saturating_increment(context_stats_.pressure_private_owners_evicted);
         record_checkpoint_drops(context_stats_, checkpoints);
         return true;

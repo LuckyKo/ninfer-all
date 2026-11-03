@@ -64,12 +64,14 @@ std::uint32_t explicit_page_groups(const KvCapacityPolicy& policy,
     if (policy.explicit_tokens == 0) {
         throw std::invalid_argument("explicit KV capacity must be positive");
     }
+    // The graft's resident pages are injected into the pool, not added on top: the explicit token
+    // budget is the whole pool, and a graft that exceeds it leaves no room for a prompt.
     const std::uint64_t pages =
         1ULL + (static_cast<std::uint64_t>(policy.explicit_tokens) - 1ULL) / curve.main_page_tokens;
-    if (pages + curve.resident_main_pages > std::numeric_limits<std::uint32_t>::max()) {
+    if (pages > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("explicit KV page count exceeds uint32");
     }
-    return static_cast<std::uint32_t>(pages + curve.resident_main_pages);
+    return static_cast<std::uint32_t>(pages);
 }
 
 bool has_state_slot_cost(const SequenceCapacityCurve& curve) {
