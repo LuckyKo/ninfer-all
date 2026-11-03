@@ -674,8 +674,9 @@ DeviceKVPages Program::retained_device_kv_pages(const SharedPrefixHandle& shared
     return impl_->retained_device_kv_pages(shared);
 }
 
-ReleaseResult Program::release_continuation(ContinuationHandle&& continuation) noexcept {
-    return impl_->release_continuation(std::move(continuation));
+ReleaseResult Program::release_continuation(ContinuationHandle&& continuation,
+                                            bool best_effort) noexcept {
+    return impl_->release_continuation(std::move(continuation), best_effort);
 }
 
 SessionSnapshot Program::save_continuation(const ContinuationHandle& continuation,

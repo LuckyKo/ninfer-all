@@ -2262,13 +2262,12 @@ make_sequence_planner_impl(const execution::Parameters& parameters, DeviceContex
         .steering_vectors           = !options.control_vectors.empty(),
     };
     const std::uint32_t logical_pages = page_count(inputs.capacity);
-    // Injected graft prefixes hold their Main pages for good, on top of what requests use.
+    // Injected graft prefixes hold their Main pages for good, inside the pool (not on top of it),
+    // so the explicit token budget is the whole pool and a graft that exceeds it leaves no room.
     const std::uint64_t minimum_pages64 =
-        static_cast<std::uint64_t>(std::max(logical_pages, inputs.max_concurrency)) +
-        resident_main_pages;
+        static_cast<std::uint64_t>(std::max(logical_pages, inputs.max_concurrency));
     const std::uint64_t maximum_pages64 =
-        maximum_main_page_groups(inputs.max_concurrency, logical_pages, inputs.context_cache) +
-        resident_main_pages;
+        maximum_main_page_groups(inputs.max_concurrency, logical_pages, inputs.context_cache);
     if (maximum_pages64 > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("maximum Main KV page count exceeds uint32");
     }

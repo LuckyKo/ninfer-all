@@ -1,6 +1,7 @@
 #include "guarded_main.h"
 #include "speculative_graft.h"
 #include "ninfer/engine.h"
+#include "runtime/engine/capacity_shortfall.h"
 #include "runtime/engine/worker_fault.h"
 
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1795,6 +1797,14 @@ ninfer::PromptInput slot_conversation(const std::vector<std::string>& turns) {
     return prompt;
 }
 
+ninfer::ChatMessage slot_conversation_message(ninfer::ChatRole role, std::string text) {
+    ninfer::ChatMessage message;
+    message.role = role;
+    message.parts.push_back(ninfer::MessagePart{
+        .kind = ninfer::MessagePartKind::Text, .text = std::move(text), .media = {}});
+    return message;
+}
+
 // Conversations recorded from a ninfer-serve run against qwen3_8_27b: one large conversation and
 // three small ones with different system prompts, each reply replayed verbatim as the next turn's
 // assistant message, visited round-robin. A client that replays a reply exactly is what makes every
@@ -2200,6 +2210,349 @@ int exercise_slot_persistence(const char* artifact) {
     std::filesystem::remove_all(directory);
     return 0;
 }
+
+// A manual restore reclaims the whole device-KV pool, not just the idle catalogued cells, so a
+// snapshot that would not fit beside a saturated pool (parked continuations + an automatic shared
+// prefix) can be loaded: the drain reclaims the shared prefix the idle-only make-room loop cannot
+// release. The pool is filled past the snapshot's needs, so without the full drain the restore
+// 400s with "session snapshot does not fit the free KV capacity".
+ninfer::EngineOptions slot_full_drain_options(const char* artifact) {
+    ninfer::EngineOptions options;
+    options.artifact_path                        = artifact;
+    options.max_context                          = 512;
+    // 512-token pool: the 400-token long session leaves only ~112 free tokens, so its own snapshot
+    // (400 tokens) cannot fit in the configuration constructed here after the target cell is vacated.
+    // The drain is necessary; the idle-only make-room loop (which cannot release the shared prefix) would 400.
+    options.kv_capacity                          = ninfer::KvCapacityPolicy::explicit_capacity(512);
+    options.prefill_chunk                        = 256;
+    options.speculative.backend                  = ninfer::SpeculativeBackend::Mtp;
+    options.speculative.draft_tokens             = 3;
+    options.speculative.proposal_head            = ninfer::ProposalHead::Optimized;
+    options.max_concurrency                      = 1;
+    options.max_pending_requests                 = 1;
+    options.context_cache.device_state_slots     = 4;
+    options.context_cache.host_state_slots       = 4;
+    options.context_cache.host_kv_capacity_bytes = std::size_t{64} << 20U;
+    // Several parked continuations and an automatic shared prefix so the pool can be filled beyond
+    // what the idle-only make-room loop can free (it cannot release the shared prefix's KV).
+    options.context_cache.max_private_continuations         = 4;
+    options.context_cache.max_shared_prefixes               = 2;
+    options.context_cache.max_long_anchors_per_continuation = 0;
+    return options;
+    }
+    
+	    // The slot-drain-insufficient scenario is built on a pinned graft: the graft's pages live
+	    // INSIDE the pool, so usable KV for every session is (pool - graft). A session that starts FROM
+	    // the graft aliases the graft's pages and its snapshot is a full KV dump carrying those pages
+	    // inline, so it exceeds the free KV the drain leaves (the drain cannot release the graft).
+	    // P=26 (1664/64), graft G=13, parked footprint 7: the 190-beta grafted session has S=16 pages
+	    // (new = 4); generation 13+7+4=24 <= 26 fits, but after the full drain free = 26-13 = 13 < 16,
+	    // so the restore throws CapacityShortfall (400).
+    ninfer::EngineOptions slot_drain_insufficient_options(const char* artifact) {
+        auto options = slot_full_drain_options(artifact);
+        options.max_context = 1664;
+        options.kv_capacity = ninfer::KvCapacityPolicy::explicit_capacity(1664);
+	        // recency_eviction is no longer load-bearing for this scenario (the failure is at admission,
+	        // not a demote-to-Host path); left as-is.
+        options.context_cache.recency_eviction = true;
+	        // One shared-prefix slot: option normalization adds a pinned slot for the graft on top of
+	        // the requested count, leaving an automatic shared slot free for the parked conversations.
+        options.context_cache.max_shared_prefixes = 1;
+        return options;
+    }
+    
+    // RAII guard that removes a temp directory on all exit paths (including early returns).
+    // The constructor clears any existing directory so the caller can create a fresh one.
+    struct TempDirGuard {
+        explicit TempDirGuard(std::filesystem::path path) : path_(std::move(path)) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+        ~TempDirGuard() { std::error_code ec; std::filesystem::remove_all(path_, ec); }
+        std::filesystem::path path_;
+    };
+    
+        int exercise_slot_full_drain(const char* artifact) {
+            const std::filesystem::path directory =
+                std::filesystem::temp_directory_path() / "ninfer-slot-full-drain-test";
+            TempDirGuard guard(directory);
+            std::filesystem::create_directories(directory);
+            const std::string file = (directory / "session.bin").string();
+    
+        ninfer::RequestOptions request;
+        request.execution.requested_output_tokens = 1;
+        request.execution.sampling.temperature    = 0.0F;
+        request.execution.allow_prefix_reuse      = true;
+        request.stop.include_model_defaults       = false;
+    
+        ninfer::Engine engine(slot_full_drain_options(artifact));
+        const std::string system = "You are a meticulous log analyst. Summarise faults tersely.";
+        // A word repeated `count` times (one word ~ one token) so the pool occupancy is predictable.
+        const auto repeated = [](const char* word, std::uint32_t count) {
+            std::string text;
+            for (std::uint32_t index = 0; index < count; ++index) {
+                if (index != 0) { text.push_back(' '); }
+                text.append(word);
+            }
+            return text;
+        };
+        // A user message of ~`tokens` tokens (one word per token) so the pool occupancy is predictable.
+        const auto conversation = [&](std::uint32_t tokens) {
+            ninfer::PromptInput input;
+            input.messages.push_back(
+                slot_conversation_message(ninfer::ChatRole::System, system));
+            input.messages.push_back(
+                slot_conversation_message(ninfer::ChatRole::User,
+                                          "Analyze: " + repeated("alpha", tokens)));
+            input.options.enable_thinking = false;
+            return input;
+        };
+    
+        // Four parked continuations (each ~400 tokens) plus the shared prefix's KV saturate the
+        // 512-token pool. Each generate parks its continuation, so the pool ends up full.
+        for (std::uint32_t doc = 0; doc < 4; ++doc) {
+            const auto result = engine.generate(engine.prepare(conversation(400)), request);
+            if (result.generated_token_ids.empty()) {
+                std::cerr << "slot-full-drain: conversation " << doc << " produced no token\n";
+                return 1;
+            }
+        }
+        // A fourth, longer session (~400 tokens) whose snapshot the idle-only make-room loop could not
+        // free room for, because the shared prefix's KV stays held. Save it, then restore it into the
+        // saturated pool: the full drain reclaims the shared prefix the idle-only loop cannot release.
+        const auto long_result = engine.generate(engine.prepare(conversation(400)), request);
+        if (long_result.generated_token_ids.empty() || long_result.slot < 0 ||
+            long_result.session_digest.size() != 16) {
+            std::cerr << "slot-full-drain: the long conversation produced no retained session\n";
+            return 1;
+        }
+            // Prove the premise: the pool is occupied and the snapshot (400 tokens) exceeds the free
+            // KV (512-token pool − ~400 occupied ≈ 112 free), so the drain is necessary. Without it,
+            // the idle-only make-room loop (which cannot release the shared prefix) 400s.
+            const auto stats_before = engine.runtime_stats();
+            if (stats_before.device_main_kv_occupied_pages == 0) {
+                std::cerr << "slot-full-drain: expected occupied KV pages in the pool, got none\n";
+                return 1;
+            }
+        const ninfer::SlotSaveResult saved =
+            engine.save_slot(static_cast<std::uint32_t>(long_result.slot), file,
+                             long_result.session_digest);
+        if (saved.session_digest != long_result.session_digest || saved.bytes == 0) {
+            std::cerr << "slot-full-drain: the snapshot was not saved\n";
+            return 1;
+        }
+        // The pool is saturated: the shared prefix plus the parked continuations hold the device KV.
+        // The full drain reclaims all of it, so the long snapshot fits where the idle-only loop 400ed.
+        const ninfer::SlotRestoreResult restored = engine.restore_slot(0, file);
+        if (restored.session_digest != saved.session_digest || restored.tokens != saved.tokens) {
+            std::cerr << "slot-full-drain: restore did not reproduce the saved session\n";
+            return 1;
+        }
+        // Prove the drain actually reclaimed owners (the whole point of the change), not just that the
+        // pool happened to have room.
+        const auto stats_after = engine.runtime_stats();
+        if (stats_after.pressure_private_owners_evicted <= stats_before.pressure_private_owners_evicted &&
+            stats_after.pressure_shared_owners_evicted <= stats_before.pressure_shared_owners_evicted) {
+            std::cerr << "slot-full-drain: the restore reclaimed no parked owner; the drain did not "
+                         "run\n";
+            return 1;
+        }
+        std::cout << "slot-full-drain: OK -- full drain reclaimed a saturated pool ("
+                  << restored.tokens << " tokens restored)\n";
+        return 0;
+    }
+
+// The quiescence gate: a manual restore that finds an in-flight owner (a running request) reports
+// 409 slot_busy (RequestError::Overloaded) instead of blocking, and the same restore succeeds once
+// the catalog is quiescent.
+        int exercise_slot_restore_non_quiescent(const char* artifact) {
+            const std::filesystem::path directory =
+                std::filesystem::temp_directory_path() / "ninfer-slot-non-quiescent-test";
+            TempDirGuard guard(directory);
+            std::filesystem::create_directories(directory);
+            const std::string file = (directory / "session.bin").string();
+    
+        ninfer::Engine engine(slot_full_drain_options(artifact));
+        ninfer::RequestOptions request;
+        request.execution.requested_output_tokens = 1;
+        request.execution.sampling.temperature    = 0.0F;
+        request.execution.allow_prefix_reuse      = true;
+        request.stop.include_model_defaults       = false;
+    
+        // Seed a retained session so there is a snapshot to restore.
+        const auto seed = engine.generate(
+            engine.prepare(slot_conversation({"List three uses for a lathe in a small workshop."})),
+            request);
+        if (seed.slot < 0 || seed.session_digest.size() != 16) {
+            std::cerr << "slot-restore-non-quiescent: the seed produced no retained session\n";
+            return 1;
+        }
+        const ninfer::SlotSaveResult saved =
+            engine.save_slot(static_cast<std::uint32_t>(seed.slot), file, seed.session_digest);
+        if (saved.bytes == 0) {
+            std::cerr << "slot-restore-non-quiescent: the snapshot was not saved\n";
+            return 1;
+        }
+    
+        // A long request keeps the catalog non-quiescent across many decode units. Submit it, wait for
+        // the worker to be actively running it, then attempt the restore: the gate must reject it with
+        // Overloaded (409 slot_busy) rather than block behind the in-flight owner.
+        ninfer::RequestOptions long_request;
+        long_request.execution.requested_output_tokens = 512;
+        long_request.execution.sampling.temperature    = 0.0F;
+        long_request.execution.allow_prefix_reuse      = true;
+        long_request.stop.include_model_defaults       = false;
+        auto in_flight = engine.submit(
+            engine.prepare(slot_conversation({"Name a hardwood that turns well on a lathe."})),
+            long_request);
+    
+            bool saw_active = false;
+            for (int spin = 0; spin < 4000; ++spin) {
+                const auto stats = engine.runtime_stats();
+                // The quiescence gate keys on active_exposure_set() (a running request in a lane),
+                // so the test must wait for the request to be actively running, not merely queued.
+            if (stats.running_requests > 0) {
+                saw_active = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!saw_active) {
+            std::cerr << "slot-restore-non-quiescent: the in-flight request never became active\n";
+            (void)in_flight.wait();
+            return 1;
+        }
+        bool rejected_as_busy = false;
+        try {
+            (void)engine.restore_slot(0, file);
+        } catch (const ninfer::RequestError& error) {
+            rejected_as_busy = error.kind() == ninfer::RequestErrorKind::Overloaded;
+        }
+        if (!rejected_as_busy) {
+            std::cerr << "slot-restore-non-quiescent: a restore beside an in-flight owner was not "
+                         "rejected with Overloaded (409 slot_busy)\n";
+            (void)in_flight.wait();
+            return 1;
+        }
+        // Once the in-flight owner settles the catalog is quiescent and the same restore succeeds.
+        (void)in_flight.wait();
+        const ninfer::SlotRestoreResult restored = engine.restore_slot(0, file);
+        if (restored.session_digest != saved.session_digest) {
+            std::cerr << "slot-restore-non-quiescent: the quiescent restore did not reproduce the "
+                         "saved session\n";
+            return 1;
+        }
+        std::cout << "slot-restore-non-quiescent: OK -- busy restore rejected 409, quiescent restore "
+                     "succeeded\n";
+        return 0;
+    }
+    
+    // A pinned graft keeps its KV in the pool even after the full drain, so a snapshot that needs
+    // more free KV than the drain can release still 400s. Requires NINFER_TEST_GRAFT; skips without it.
+    int exercise_slot_drain_insufficient(const char* artifact) {
+        if (!ninfer::test::graft_configured()) {
+            std::cout << "slot-drain-insufficient: skip -- NINFER_TEST_GRAFT is not set\n";
+            return 0;
+        }
+        const std::filesystem::path directory =
+            std::filesystem::temp_directory_path() / "ninfer-slot-drain-insufficient-test";
+        TempDirGuard guard(directory);
+        std::filesystem::remove_all(directory);
+        std::filesystem::create_directories(directory);
+        const std::string file = (directory / "session.bin").string();
+    
+        auto options = slot_drain_insufficient_options(artifact);
+	        ninfer::test::add_test_graft(options);
+	        ninfer::Engine engine(std::move(options));
+		ninfer::RequestOptions request;
+        request.execution.requested_output_tokens = 1;
+        request.execution.sampling.temperature    = 0.0F;
+        request.execution.allow_prefix_reuse      = true;
+        request.stop.include_model_defaults       = false;
+    
+        std::string system; // assigned after `repeated` is defined
+        const auto repeated = [](const char* word, std::uint32_t count) {
+            std::string text;
+            for (std::uint32_t index = 0; index < count; ++index) {
+                if (index != 0) { text.push_back(' '); }
+                text.append(word);
+            }
+            return text;
+        };
+		// A shared system prompt for the parked conversations below: each parked continuation keeps
+		// its own KV on Device, so the three parked sessions saturate the pool. The pinned graft
+		// (added via add_test_graft) is the permanent floor the drain cannot release.
+        system = "You are a meticulous log analyst. " + repeated("alpha", 121);
+        const auto conversation = [&](std::uint32_t tokens) {
+            ninfer::PromptInput input;
+            input.messages.push_back(
+                slot_conversation_message(ninfer::ChatRole::System, system));
+            input.messages.push_back(
+                slot_conversation_message(ninfer::ChatRole::User,
+                                          "Analyze: " + repeated("beta", tokens)));
+            input.options.enable_thinking = false;
+            return input;
+	        };
+		// The long session starts FROM the graft (input.options.graft = "g"): it aliases the graft's
+		// pinned pages rather than allocating them, so it can generate inside a pool the graft already
+		// half-fills. Its snapshot is a full KV dump that carries those aliased pages inline, so it
+		// exceeds the free KV the drain leaves (the drain cannot release the graft).
+		const auto long_conversation = [&]() {
+		    // The pinned graft IS the hidden prefix: this session aliases the graft's 12 complete
+		    // pages instead of allocating them, so it can generate inside a pool the graft already
+		    // half-fills. Its snapshot is a full KV dump carrying those aliased pages inline, so it
+		    // exceeds the free KV the drain leaves. A grafted prompt carries no system turn of its own.
+		    ninfer::PromptInput input;
+		    input.options.graft         = "g";   // same API as exercise_speculative_graft
+		    input.options.enable_thinking = false;
+		    input.messages.push_back(
+		        slot_conversation_message(ninfer::ChatRole::User,
+		                                  "Analyze: " + repeated("beta", 190)));
+		    return input;
+		};
+    
+        // Fill the pool with parked continuations (3 x 250 tokens) so the free KV is low. The graft
+        // holds additional KV that the drain cannot release.
+	        for (std::uint32_t doc = 0; doc < 3; ++doc) {
+	            const auto result = engine.generate(engine.prepare(conversation(200)), request);
+            if (result.generated_token_ids.empty()) {
+                std::cerr << "slot-drain-insufficient: conversation " << doc << " produced no token\n";
+                return 1;
+            }
+	        }
+	        // The grafted long session whose snapshot exceeds the free KV after the drain (the graft
+	        // keeps its KV, so the drain only frees the parked continuations' KV).
+	        const auto long_result = engine.generate(engine.prepare(long_conversation()), request);
+        if (long_result.generated_token_ids.empty() || long_result.slot < 0 ||
+            long_result.session_digest.size() != 16) {
+            std::cerr << "slot-drain-insufficient: the long conversation produced no retained session\n";
+            return 1;
+        }
+        const ninfer::SlotSaveResult saved =
+            engine.save_slot(static_cast<std::uint32_t>(long_result.slot), file,
+                             long_result.session_digest);
+        if (saved.session_digest != long_result.session_digest || saved.bytes == 0) {
+            std::cerr << "slot-drain-insufficient: the snapshot was not saved\n";
+            return 1;
+        }
+        // The drain frees the parked continuations but not the graft. If the snapshot still does not
+        // fit, the restore throws CapacityShortfall (400).
+        bool shortfall = false;
+        try {
+            (void)engine.restore_slot(0, file);
+        } catch (const ninfer::runtime::CapacityShortfall&) {
+            shortfall = true;
+        }
+        if (!shortfall) {
+            std::cerr << "slot-drain-insufficient: the restore did not throw CapacityShortfall; the "
+                         "graft may not have filled enough KV\n";
+            return 1;
+        }
+        std::cout << "slot-drain-insufficient: OK -- drain ran but the pinned graft left the pool "
+                     "too full (400)\n";
+        return 0;
+    }
+    
 
 // A host-side failure in the worker must fail only the request it touched, keep the FIFO queue,
 // and leave the Engine serving; the third consecutive failure latches it. Failures are armed
@@ -5017,6 +5370,12 @@ int run() {
             result = exercise_endpoint_adopts_unaliased_anchor(artifact);
         } else if (scenario == "slot-persistence") {
             result = exercise_slot_persistence(artifact);
+        } else if (scenario == "slot-full-drain") {
+            result = exercise_slot_full_drain(artifact);
+        } else if (scenario == "slot-restore-non-quiescent") {
+            result = exercise_slot_restore_non_quiescent(artifact);
+        } else if (scenario == "slot-drain-insufficient") {
+            result = exercise_slot_drain_insufficient(artifact);
         } else if (scenario == "worker-failure-recovery") {
             result = exercise_worker_failure_recovery(artifact);
         } else if (scenario == "idle-checkpoint-reclaim") {

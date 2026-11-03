@@ -1051,17 +1051,24 @@ AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
     return out;
 }
 
-ReleaseResult ProgramImpl::release_continuation(ContinuationHandle&& continuation) noexcept {
+ReleaseResult ProgramImpl::release_continuation(ContinuationHandle&& continuation,
+                                               bool best_effort) noexcept {
     ReleaseResult out;
     const std::uint32_t index      = ContractAccess::index(continuation);
     const std::uint64_t generation = ContractAccess::epoch(continuation);
     const bool valid               = !has_context_transaction() && !pending_transaction_ &&
                        valid_continuation(continuation) && !materialization_pins(index, generation);
     if (!valid) { return out; }
-    try {
-        if (!can_release_continuation_slot_strict(index)) { return out; }
-    } catch (...) { return out; }
-    release_continuation_slot_strict(index);
+    if (best_effort) {
+        // Clear the continuation's shared-prefix references before freeing its KV and state, so a
+        // parked owner that still references an automatic shared prefix can be drained.
+        release_continuation_slot_best_effort(index);
+    } else {
+        try {
+            if (!can_release_continuation_slot_strict(index)) { return out; }
+        } catch (...) { return out; }
+        release_continuation_slot_strict(index);
+    }
     ContractAccess::consume(continuation);
     advance_resource_revision();
     out.status = runtime::ConsumeStatus::Consumed;

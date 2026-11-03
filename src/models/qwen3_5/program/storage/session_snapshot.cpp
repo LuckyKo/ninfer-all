@@ -5,6 +5,7 @@
 #include "core/host_kv_arena.h"
 #include "core/snapshot_checksum.h"
 #include "models/load_options.h"
+#include "runtime/engine/capacity_shortfall.h"
 #include "runtime/engine/diagnostics.h"
 
 #include <cuda_runtime_api.h>
@@ -961,7 +962,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
         }
     }
     if (!kv_fits()) {
-        throw std::invalid_argument(
+        throw ninfer::runtime::CapacityShortfall(
             "session snapshot does not fit the free KV capacity; evict other sessions first");
     }
 
@@ -981,7 +982,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
 
     const std::optional<std::uint32_t> slot_index = allocate_continuation_slot();
     if (!slot_index) {
-        throw std::invalid_argument(
+        throw ninfer::runtime::CapacityShortfall(
             "session snapshot does not fit the continuation catalog; evict other sessions first");
     }
     {
@@ -1017,7 +1018,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
         };
         state = stage_image(image_payloads[static_cast<std::size_t>(endpoint_image)]);
         if (!state) {
-            throw std::invalid_argument(
+            throw ninfer::runtime::CapacityShortfall(
                 "session snapshot does not fit the free state capacity; evict other sessions "
                 "first");
         }
@@ -1040,7 +1041,7 @@ ContinuationHandle ProgramImpl::restore_continuation(std::span<const std::uint8_
                                        const std::uint8_t* payload) -> KVAddressSpaceHandle {
             std::optional<KVAddressSpaceHandle> address = addresses.create_inactive();
             if (!address) {
-                throw std::invalid_argument(
+                throw ninfer::runtime::CapacityShortfall(
                     "session snapshot does not fit the KV address capacity; evict other "
                     "sessions first");
             }

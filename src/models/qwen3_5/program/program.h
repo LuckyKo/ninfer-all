@@ -1242,7 +1242,11 @@ public:
     retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept;
     [[nodiscard]] DeviceKVPages
     retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept;
-    [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
+    // Releases a retained continuation. When `best_effort` is true, the release clears the
+    // continuation's shared-prefix references before freeing its KV and state, so a parked owner
+    // that still references an automatic shared prefix can be drained.
+    [[nodiscard]] ReleaseResult
+    release_continuation(ContinuationHandle&& continuation, bool best_effort = false) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     // Discards every active and retained owner. When a release fails on state left inconsistent
     // by a thrown invariant, the context stores are rebuilt so no orphaned KV page, StateImage or

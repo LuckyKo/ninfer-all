@@ -858,7 +858,8 @@ public:
     [[nodiscard]] DiscardResult abort_pending(PendingBatch&& pending) noexcept;
     [[nodiscard]] FinishResult finish(SequenceHandle sequence) noexcept;
     [[nodiscard]] AbortResult abort(SequenceHandle sequence) noexcept;
-    [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
+    [[nodiscard]] ReleaseResult
+    release_continuation(ContinuationHandle&& continuation, bool best_effort = false) noexcept;
 
     [[nodiscard]] qwen3_5::SessionSnapshot
     save_continuation(const ContinuationHandle& continuation, std::string_view model_binding);

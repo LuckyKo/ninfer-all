@@ -1807,6 +1807,29 @@ public:
         demand_epoch_ = 0;
     }
 
+    // Best-effort reclaims every automatic-reclaimable owner: parked private continuations first
+    // (their shared references drop as they go), then shared prefixes. Pinned grafts and
+    // credit-bearing shared owners are protected by the automatic-reclaim gate; private owners
+    // with an active edge are skipped. The eviction observer fires before each release, gated
+    // on handle + !active_edge (the release predicate under the quiescence gate, where
+    // state == Catalogued is implied). Returns the number of owners released.
+    std::uint32_t drain_all_owners(Program& program) {
+        std::uint32_t released = 0;
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            if (!catalog_[slot].handle) { continue; }
+            // The release consumes the handle (move-only), so the observer fires before it,
+            // gated on the same predicate the release uses (no active edge).
+            if (eviction_observer_ && !private_has_active_edge(slot)) {
+                try { eviction_observer_(slot, *catalog_[slot].handle); } catch (...) {}
+            }
+            if (release_private_owner(program, slot, /*best_effort=*/true)) { ++released; }
+        }
+        for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
+            if (reclaim_automatic_shared_prefix(program, slot)) { ++released; }
+        }
+        return released;
+    }
+
     std::uint32_t register_external_shared_prefix(SharedPrefixHandle handle,
                                                    SharedPrefixSummary summary) {
         for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
@@ -2415,18 +2438,39 @@ private:
     }
 
     // Releases the idle private continuation in `slot` through the Program and forgets it.
-    bool release_private_owner(Program& program, std::uint32_t slot) {
+    // When `best_effort` is true, the release goes through the best-effort Program path, which
+    // clears the continuation's shared-prefix references before freeing its KV and state. This is
+    // the only path that can release a parked owner that still references an automatic shared
+    // prefix. On a declined release the moved-out handle is hollow (the move ctor nulls
+    // owner_ and generation_); the entry is cleared only when the Program did not own the
+    // handle before the move. A transient strict-path decline (e.g. fork_pending) leaves the
+    // Program's KV pages orphaned until fail_all_cleanup; the entry is hollowed (a pre-existing
+    // latent leak, not introduced by the drain, which always uses best_effort).
+    bool release_private_owner(Program& program, std::uint32_t slot, bool best_effort = false) {
         CatalogEntry& entry = catalog_[slot];
         if (entry.state != CatalogState::Catalogued || !entry.handle ||
             private_has_active_edge(slot)) {
             return false;
         }
         const std::uint32_t checkpoints = continuation_checkpoint_count(entry.summary);
-        const auto released             = program.release_continuation(std::move(*entry.handle));
-        if (released.status != ConsumeStatus::Consumed) { return false; }
+        // Capture validity before the move: the move nulls owner_, making valid_continuation
+        // return false on the hollow handle.
+        const bool program_owns = program.valid_continuation(*entry.handle);
+        const auto released =
+            program.release_continuation(std::move(*entry.handle), best_effort);
+        if (released.status != ConsumeStatus::Consumed) {
+            // The handle is hollow after the move (owner_ and generation_ are null). Clear the
+            // entry only when the Program did not own it before the move; a strict-path decline
+            // orphans the Program's KV pages until fail_all_cleanup (pre-existing, not drain-
+            // specific: the drain always uses best_effort).
+            if (!program_owns) { clear_catalog_entry(entry); }
+            return false;
+        }
         erase_session_if_owner(entry.id);
         clear_catalog_entry(entry);
         rebuild_prefix_index();
+        // The drain reuses the pressure-eviction counters (a drained owner is indistinguishable
+        // from a pressure-evicted one to the stats reader); tests key on this.
         saturating_increment(context_stats_.pressure_private_owners_evicted);
         record_checkpoint_drops(context_stats_, checkpoints);
         return true;

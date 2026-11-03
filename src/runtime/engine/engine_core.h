@@ -14,6 +14,7 @@
 #include "ninfer/request.h"
 #include "runtime/contract/execution.h"
 #include "runtime/contract/resources.h"
+#include "runtime/engine/capacity_shortfall.h"
 #include "runtime/engine/prefill_pacing.h"
 #include "runtime/engine/request_record.h"
 #include "runtime/engine/context_cache/resource_manager.h"
@@ -578,6 +579,20 @@ public:
     restore_slot(std::uint32_t slot, std::span<const std::uint8_t> snapshot,
                  std::string_view model_binding, std::string_view session_path,
                  const std::function<void()>& claim) {
+        // A manual restore reclaims the whole device-KV pool, so it must run on a quiescent catalog:
+        // every lane parked and no in-flight owner. The worker holds execution_mutex_ across a whole
+        // unit, so a non-quiescent catalog means a request is still running -- report it (409
+        // slot_busy) and do not block behind it. The gate is checked *before* taking the mutex so a
+        // busy catalog is rejected without waiting for the in-flight unit to settle.
+        //
+        // Behaviour change for max_concurrency > 1: the old path required only one idle lane; the
+        // new gate 409s if *any* lane is busy, so a restore that used to succeed under concurrent
+        // traffic now reports slot_busy.
+        const ActiveExposureSet exposed = active_exposure_set();
+        if (exposed.size != 0 || materializing_) {
+            throw RequestError(RequestErrorKind::Overloaded,
+                               "session restore requires a quiescent Engine catalog");
+        }
         std::scoped_lock lock(execution_mutex_);
         const DeviceWaitWatch watched(device_, "Engine caller");
         device_.bind_to_current_thread();
@@ -587,28 +602,36 @@ public:
             throw std::invalid_argument("session restore requires the context cache to be enabled");
         }
         require_settled_slot(slot);
-        bool idle_lane = false;
-        for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
-            idle_lane = idle_lane || slots_[lane] == nullptr;
-        }
-        if (!idle_lane || materializing_) {
-            throw RequestError(RequestErrorKind::Overloaded,
-                               "session restore requires an idle Engine lane");
-        }
+        // Spill the session that holds the target cell, if it is bound to a different file: the
+        // drain below is involuntary for that session, and a resident bound to the very file being
+        // restored is not written back over it (the client has declared the file's content).
         const auto view = resources_.catalog_slot(slot);
         if (view.state == ResourceManagement::CatalogState::Catalogued && view.handle != nullptr) {
-            // Involuntary for the session that held the cell: the client asked for a restore,
-            // not for that session's destruction. A resident bound to the very file being
-            // restored is not written back over it: the client has declared the file's content.
             if (slot < slot_session_paths_.size() && slot_session_paths_[slot] == session_path) {
                 clear_slot_session(slot);
+            } else {
+                spill_catalog_slot(slot, *view.handle);
             }
-            spill_catalog_slot(slot, *view.handle);
-            auto evicted = resources_.take_catalogued(slot);
-            (void)instance_.program->release_continuation(std::move(evicted));
+            // Vacate the target cell so adopt_restored can take it: take the parked handle out and
+            // release it through the best-effort path (which clears shared-prefix references).
+            auto target_handle = resources_.take_catalogued(slot);
+            (void)instance_.program->release_continuation(std::move(target_handle), /*best_effort=*/true);
         }
         clear_slot_session(slot);
-        auto restored = instance_.program->restore_continuation(snapshot, model_binding);
+        auto restore_with_drain = [&]() -> typename ModelContract::ContinuationHandle {
+            try {
+                return instance_.program->restore_continuation(snapshot, model_binding);
+            } catch (const ninfer::runtime::CapacityShortfall&) {
+                // A capacity shortfall triggers the full drain: the make-room loop inside
+                // restore_continuation released the catalogued continuations it could reach
+                // but not the automatic shared prefixes. The drain reclaims the whole pool
+                // (parked continuations, then shared prefixes; StateImages follow by
+                // ref-counting). Pinned grafts and credit-bearing owners are left alone.
+                drain_pool_for_restore();
+                return instance_.program->restore_continuation(snapshot, model_binding);
+            }
+        };
+        auto restored = restore_with_drain();
         const std::uint32_t tokens = instance_.program->continuation_depth(restored);
         std::string digest         = instance_.program->continuation_digest(restored);
         try {
@@ -1034,6 +1057,32 @@ private:
 
     void clear_slot_session(std::uint32_t slot) noexcept {
         if (slot < slot_session_paths_.size()) { slot_session_paths_[slot].clear(); }
+    }
+
+    // Reclaims the whole device-KV pool before a manual restore: every parked private continuation,
+    // then every automatic shared prefix (StateImages follow by ref-counting). Runs through the
+    // catalog so each cell's handle is cleared and its slot-file binding ends. Pinned grafts and
+    // credit-bearing owners are left alone by the automatic-reclaim gate. The caller holds
+    // execution_mutex_ and the catalog is quiescent, so no in-flight owner can be evicted.
+    void drain_pool_for_restore() {
+        // The drain frees physical state a finished unit may still reference; wait for the device
+        // first. If the device cannot synchronize the pool state may be inconsistent, so the
+        // failure is reported but the drain proceeds: the restore's capacity check then decides
+        // whether the residual risk is tolerable.
+        try {
+            device_.synchronize();
+        } catch (...) {
+            publish_diagnostic(diagnostics_, DiagnosticLevel::Warning,
+                               "session restore drain could not synchronize the device; the "
+                               "pool is drained while a rank may still be writing");
+        }
+        const std::uint32_t released = resources_.drain_all_owners(*instance_.program);
+        if (released != 0) {
+            publish_diagnostic(diagnostics_, DiagnosticLevel::Info,
+                               "session restore drain reclaimed %u parked owner(s) from the "
+                               "device-KV pool",
+                               released);
+        }
     }
 
     // A slot file binds to at most one cell. A conversation's live continuation can move to a
