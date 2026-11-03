@@ -1289,7 +1289,7 @@ public:
     }
 
     [[nodiscard]] FakeReleaseResult
-    release_continuation(FakeContinuationHandle&& continuation) noexcept {
+    release_continuation(FakeContinuationHandle&& continuation, bool /*best_effort*/ = false) noexcept {
         released_continuations.push_back(continuation.id);
         if (capture_feasible_after_release) { capture_assessment.physically_feasible = true; }
         released_continuation_keys.push_back(continuation.content_key);
