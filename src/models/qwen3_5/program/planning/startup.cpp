@@ -15,6 +15,7 @@
 #include "models/qwen3_5/execution/workspace.h"
 #include "core/device.h"
 #include "core/host_kv_arena.h"
+#include "core/host_memory.h"
 #include "core/tensor_parallel.h"
 #include "ops/common/device_tier.h"
 #include "ninfer/ops/gated_delta_net.h"
@@ -38,6 +39,7 @@
 #include "runtime/contract/rope_scaling.h"
 #include <algorithm>
 #include <cstdlib>
+#include <iostream>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
@@ -90,32 +92,6 @@ std::int32_t checked_i32(std::uint64_t value, const char* label) {
 std::uint32_t page_count(std::uint32_t capacity) {
     if (capacity == 0) { throw std::invalid_argument("Paged KV capacity must be positive"); }
     return 1U + (capacity - 1U) / static_cast<std::uint32_t>(kPagedKVPageSize);
-}
-
-// The Main KV pages a plan may hold. The Legacy cache retains context in continuations whose pages
-// fit the C active lanes' windows, so C * L pages bound it; with checkpoint sessions the bound is
-// raised to N * L pages (N = --checkpoint-sessions), so the pool can hold N sessions' KV resident.
-// The hybrid cache keeps every Device page no active lease holds as cached blocks, so only the
-// token capacity representation (pages * page size in int32) bounds it and automatic sizing spends
-// the free VRAM on cache.
-std::uint64_t maximum_main_page_groups(std::uint32_t concurrency, std::uint32_t logical_pages,
-                                       const ContextCacheOptions& cache) {
-    std::uint64_t maximum = static_cast<std::uint64_t>(concurrency) * logical_pages;
-    if (cache.enabled && cache.mode == ContextCacheMode::Hybrid) {
-        maximum = std::max<std::uint64_t>(
-            maximum, static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) /
-                         static_cast<std::uint64_t>(kPagedKVPageSize));
-    } else if (cache.checkpoint_sessions) {
-        // Checkpoint sessions: the Legacy pool must hold up to N sessions' KV resident, so the
-        // window is N * L pages. Expressed in logical_pages (one context window), not
-        // checkpoint_context, which is derived later from the pool this ceiling bounds.
-        maximum = std::max<std::uint64_t>(
-            maximum, static_cast<std::uint64_t>(*cache.checkpoint_sessions) * logical_pages);
-    }
-    if (maximum > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::overflow_error("maximum Main KV page count exceeds uint32");
-    }
-    return maximum;
 }
 
 template <class ProfileAllowance>
@@ -1804,17 +1780,16 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         (void)hybrid_host_slabs(host, impl->context_cache.host_cache_budget_bytes.value_or(0U));
         impl->context_cache.host_state_slots       = 0;
         impl->context_cache.host_kv_capacity_bytes = 0;
-        // Hybrid models (MTP or DFlash) can also carry checkpoint sessions:
-        // derive the device-side capacity (device_state_slots,
-        // max_private_continuations, kv_capacity) but keep the Hybrid host
-        // layout (host fields stay 0 — the backend manages host KV itself).
+	        // Hybrid models (MTP or DFlash) can also carry checkpoint sessions:
+	        // derive the device-side capacity (device_state_slots,
+	        // max_private_continuations) but keep the Hybrid host
+	        // layout (host fields stay 0 — the backend manages host KV itself).
 	        if (impl->context_cache.checkpoint_sessions) {
 	            const auto prev_slots = impl->context_cache.device_state_slots.value_or(0);
 	            resolve_checkpoint_space(impl->context_cache, impl->capacity,
 	                                     impl->max_concurrency,
 	                                     impl->persistent.host_kv_text_page_stride,
-	                                     impl->persistent.state_images.host.image_bytes,
-	                                     impl->kv_capacity);
+	                                     impl->persistent.state_images.host.image_bytes);
 	            impl->context_cache.host_state_slots       = 0;
 	            impl->context_cache.host_kv_capacity_bytes = 0;
 	            // The checkpoint derivation may have raised device_state_slots above the hybrid
@@ -1832,8 +1807,7 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 	            resolve_checkpoint_space(impl->context_cache, impl->capacity,
 	                                     impl->max_concurrency,
 	                                     impl->persistent.host_kv_text_page_stride,
-	                                     impl->persistent.state_images.host.image_bytes,
-	                                     impl->kv_capacity);
+	                                     impl->persistent.state_images.host.image_bytes);
 	            if (impl->context_cache.device_state_slots.value_or(0) != prev_slots) {
 	                impl->persistent = persistent_layout(*impl);
 	            }
@@ -2044,13 +2018,33 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	    return (2ULL + anchors) * private_capacity + shared_capacity;
 	}
 	
+// The Main KV pages a plan may hold. The Legacy cache retains context in continuations whose pages
+// fit the C active lanes' windows, so C * L pages bound it. Checkpoint sessions (--checkpoint-sessions)
+// live in the host (RAM) tier at full size, so the device pool only needs to hold the active lanes.
+// The hybrid cache keeps every Device page no active lease holds as cached blocks, so only the
+// token capacity representation (pages * page size in int32) bounds it and automatic sizing spends
+// the free VRAM on cache.
+	std::uint64_t maximum_main_page_groups(std::uint32_t concurrency, std::uint32_t logical_pages,
+	                              const ContextCacheOptions& cache) {
+	    std::uint64_t maximum = static_cast<std::uint64_t>(concurrency) * logical_pages;
+	    if (cache.enabled && cache.mode == ContextCacheMode::Hybrid) {
+	        const std::uint64_t token_capacity_pages =
+	            static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) / kPagedKVPageSize;
+	        maximum = std::max(maximum, token_capacity_pages);
+	    }
+	    if (maximum > std::numeric_limits<std::uint32_t>::max()) {
+	        throw std::overflow_error("maximum Main KV page count exceeds uint32");
+	    }
+	    return maximum;
+	}
+	
     void resolve_checkpoint_space(ContextCacheOptions& cache, std::uint32_t capacity,
 	                              std::uint32_t max_concurrency,
-	                              std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes,
-	                              std::uint32_t& kv_capacity_tokens) {
+	                              std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes) {
 	    const std::uint32_t sessions = *cache.checkpoint_sessions;
-	    // The per-session context window. An explicit --checkpoint-context wins; an unset one is
-	    // derived from the resolved device pool so the pool is not shrunk to a single window.
+	    // The per-session context window. An explicit --checkpoint-context wins; an unset one
+	    // defaults to the full max_context window, since checkpoints stay full-size in the host
+	    // (RAM) tier and only the active session(s) live on the device (VRAM) tier.
 	    std::uint32_t context;
 	    if (cache.checkpoint_context) {
 	        context = *cache.checkpoint_context;
@@ -2058,7 +2052,7 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	            throw std::invalid_argument("--checkpoint-context cannot exceed --max-context");
 	        }
 	    } else {
-	        context = std::max<std::uint32_t>(1U, kv_capacity_tokens / sessions);
+	        context = capacity;
 	        cache.checkpoint_context = context;
 	    }
 	    // Page-granular: the arena's extent store is sized as reserved_bytes / minimum_stride, so
@@ -2086,6 +2080,24 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	    // was not named.
 	    if (!cache.host_kv_capacity_explicit) {
 	        cache.host_kv_capacity_bytes = host_kv_bytes;
+	    }
+	    // Warn (do not clamp) when the effective host (RAM) target — the derived value, or an explicit
+	    // --host-kv-mib override — exceeds the memory this process can still take: HostPages then
+	    // throws, so startup/restore fails. Gated on the reserved bytes: the Hybrid path zeroes its
+	    // host fields around this call, so the host tier is never reserved there. The MiB figures
+	    // round the target up and the available memory down (as HostPages does), so the two can
+	    // never print as equal. available_host_memory_bytes() returns nullopt on some platforms,
+	    // where the warning silently does not fire.
+	    if (cache.mode != ContextCacheMode::Hybrid && cache.host_kv_capacity_bytes > 0) {
+	        if (const auto available = ninfer::available_host_memory_bytes();
+	            cache.host_kv_capacity_bytes > *available) {
+	            std::cerr << "[checkpoint] host KV target "
+	                      << ((cache.host_kv_capacity_bytes + (1ULL << 20) - 1) >> 20)
+	                      << " MiB exceeds the " << (*available >> 20)
+	                      << " MiB of host RAM available; HostPages will throw and "
+	                         "startup/restore will fail — free up host RAM or use "
+	                         "--disk-kv-path\n";
+	        }
 	    }
 	    if (!cache.host_state_slots_explicit) {
 	        cache.host_state_slots = static_cast<std::uint32_t>(state_slots);

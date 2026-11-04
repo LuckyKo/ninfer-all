@@ -2009,12 +2009,10 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             : ContextCacheMode::Legacy;
     if (!kv_capacity_explicit) {
         // The hybrid cache turns every Device page no active request holds into block cache, so
-        // it sizes the KV pool to free VRAM unless a capacity is given. The checkpoint catalog
-        // shares one --max-context window among up to eight requests; past eight that window
-        // holds too few pages to give each request one (2048 tokens are 32 pages of 64), so the
-        // pool takes free VRAM too, up to a window per request. Legacy does the same when
-        // checkpoint sessions are configured: the pool is sized from free VRAM bounded by the
-        // checkpoint window ceiling, not pinned to a single context window.
+        // it sizes the KV pool to free VRAM unless a capacity is given. Legacy does the same when
+        // checkpoint sessions are configured: the checkpoints stay full-size in the host (RAM)
+        // tier, so the device pool is sized from free VRAM bounded by the C active lanes'
+        // windows (C×L pages), not pinned to a single context window.
         const bool size_from_free_vram =
             options.context_cache.mode == ContextCacheMode::Hybrid ||
             options.max_concurrency > kMaximumSpeculativeRows ||
@@ -2173,9 +2171,10 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         }
     }
     if (options.checkpoint_sessions || options.checkpoint_context) {
-	        // The two flags complement each other: sessions defaults to 4 when only a context is
-	        // named. At least one must be named to engage the checkpoint derivation. A named context
-	        // is derived from the resolved pool; it is not defaulted to --max-context.
+		        // The two flags complement each other: sessions defaults to 4 when only a context is
+		        // named. At least one must be named to engage the checkpoint derivation. A named
+		        // context is used as-is; an unnamed one defaults to --max-context, since checkpoints
+		        // stay full-size in the host (RAM) tier.
 	        if (options.checkpoint_context && !options.checkpoint_sessions) {
 	            options.checkpoint_sessions = 4;
 	        }

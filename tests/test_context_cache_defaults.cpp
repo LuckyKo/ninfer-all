@@ -2,6 +2,8 @@
 #include "models/qwen3_5/program/prefix/hybrid_host_layout.h"
 #include "runtime/engine/model_instance.h"
 
+#include "core/paged_kv_cache.h"
+
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -321,22 +323,21 @@ int main() {
     {
         using ninfer::models::qwen3_5::detail::resolve_checkpoint_space;
         using ninfer::models::qwen3_5::detail::mandatory_images;
-    
+
         // Synthetic values: 4 sessions, 128 tokens each, page stride 256 KiB, state image 1 MiB.
         // pages_per_session = ceil(128/64) = 2
         // total_pages = 4 * 2 = 8
         // host_kv_bytes = 8 * 256 KiB = 2 MiB
         // continuations = max(4, 2*4) = 8
         // state_slots = (2+0)*8 + 7 = 23  (A=0, S=7 default)
-        // kv_capacity = 128 (checkpoint_context), device_state_slots = 4 + 4 = 8
+        // device_state_slots = C + N = 4 + 4 = 8 (checkpoints live in host tier, not device)
         {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 4;
             cache.checkpoint_context  = 128;
-            std::uint32_t kv = 2048;
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(cache.checkpoint_sessions && *cache.checkpoint_sessions == 4,
                               "checkpoint_sessions intent field must survive (expected 4)");
             failures += check(cache.checkpoint_context && *cache.checkpoint_context == 128,
@@ -347,10 +348,6 @@ int main() {
                               "host_state_slots wrong (expected 23)");
             failures += check(cache.max_private_continuations == 8,
                               "max_private_continuations wrong (expected 8)");
-            // An explicit checkpoint_context prices the host tier only; it must not shrink the
-            // resolved device pool (the kv_capacity_tokens = context behaviour is deleted).
-            failures += check(kv == 2048,
-                              "resolved pool overwritten when checkpoint_context was explicit");
             // New: device_state_slots = max_concurrency + sessions = 4 + 4 = 8
             failures += check(cache.device_state_slots && *cache.device_state_slots == 8,
                               "device_state_slots not derived (expected 8)");
@@ -362,10 +359,9 @@ int main() {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 2;
             cache.checkpoint_context  = 129;
-            std::uint32_t kv = 2048;
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(cache.host_kv_capacity_bytes == (6ULL << 18),
                               "ceil rounding: 129 tokens should produce 3 pages per session");
         }
@@ -377,38 +373,37 @@ int main() {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 64;
             cache.checkpoint_context  = 120000;
-            std::uint32_t kv = 2048;
             bool threw = false;
             try {
                 resolve_checkpoint_space(cache, 120000, 4,
                                          /*host_kv_group_bytes=*/1ULL << 18,
-                                         /*state_image_bytes=*/1ULL << 20, kv);
+                                         /*state_image_bytes=*/1ULL << 20);
             } catch (const std::overflow_error&) { threw = true; }
             // On 64-bit the product fits, so no throw is expected; on 32-bit it would throw.
             (void)threw;
         }
 
-        // Derived path (C3): checkpoint_context unset → derived from the resolved pool. Each row is
-        // {sessions, kv, expected_ctx, expected_host_kv}; context = kv/sessions (page-rounded to
-        // 64-token pages) and host KV = total_pages * 256 KiB.
+        // Derived path: checkpoint_context unset → defaults to the full max_context window
+        // (capacity), since checkpoints stay full-size in the host (RAM) tier. Each row is
+        // {sessions, capacity, expected_ctx, expected_host_kv}; context = capacity and
+        // host KV = total_pages * 256 KiB.
         struct DerivedCase {
             std::uint32_t sessions;
-            std::uint32_t kv;
+            std::uint32_t capacity;
             std::uint32_t expected_ctx;
             std::uint64_t expected_host_kv;
         };
         const DerivedCase derived_cases[] = {
-            {4, 2048, 512, 8ULL << 20},
-            {2, 130, 65, 1ULL << 20},
-            {64, 120000, 1875, 480ULL << 20},
+            {4, 2048, 2048, 32ULL << 20},     // 4 sessions * 32 pages * 256 KiB = 32 MiB
+            {2, 130, 130, 6ULL << 18},        // 2 sessions * 3 pages * 256 KiB = 768 KiB
+            {64, 120000, 120000, 30000ULL << 20},  // 64 * 1875 pages * 256 KiB = 30000 MiB
         };
         for (const auto& c : derived_cases) {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = c.sessions;
-            std::uint32_t kv = c.kv;
-            resolve_checkpoint_space(cache, c.kv, 4,
+            resolve_checkpoint_space(cache, c.capacity, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(cache.checkpoint_context && *cache.checkpoint_context == c.expected_ctx,
                               "derived checkpoint_context mismatch");
             failures += check(cache.host_kv_capacity_bytes == c.expected_host_kv,
@@ -418,10 +413,9 @@ int main() {
         {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 4;
-            std::uint32_t kv = 2048;
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(cache.host_state_slots == 23,
                               "derived host_state_slots wrong (expected 23)");
             failures += check(cache.max_private_continuations == 8,
@@ -437,38 +431,22 @@ int main() {
             cache.checkpoint_context  = 128;
             cache.host_kv_capacity_explicit = true;
             cache.host_kv_capacity_bytes    = 4ULL << 30;
-            std::uint32_t kv = 2048;
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(cache.host_kv_capacity_bytes == (4ULL << 30),
                               "explicit host_kv_capacity_bytes was overwritten");
         }
-        
-        // kv_capacity_explicit: an explicit --kv-capacity is not overwritten.
-        {
-            ninfer::ContextCacheOptions cache;
-            cache.checkpoint_sessions = 4;
-            cache.checkpoint_context  = 128;
-            cache.kv_capacity_explicit = true;
-            std::uint32_t kv = 4096;
-            resolve_checkpoint_space(cache, 2048, 4,
-                                     /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
-            failures += check(kv == 4096,
-                              "explicit kv_capacity was overwritten by derivation");
-        }
-        
+
         // device_state_slots explicit: an existing value is not overwritten.
         {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 4;
             cache.checkpoint_context  = 128;
             cache.device_state_slots  = 99;
-            std::uint32_t kv = 2048;
             resolve_checkpoint_space(cache, 2048, 4,
                                      /*host_kv_group_bytes=*/1ULL << 18,
-                                     /*state_image_bytes=*/1ULL << 20, kv);
+                                     /*state_image_bytes=*/1ULL << 20);
             failures += check(*cache.device_state_slots == 99,
                               "explicit device_state_slots was overwritten by derivation");
         }
@@ -476,8 +454,69 @@ int main() {
         // mandatory_images sanity: (2 + A) * C + S
         failures += check(mandatory_images(4, 7, 0) == 15, "mandatory_images(4,7,0) != 15");
         failures += check(mandatory_images(4, 7, 2) == 23, "mandatory_images(4,7,2) != 23");
+        // --- maximum_main_page_groups: the device ceiling stays C×L ---
+        {
+            using ninfer::models::qwen3_5::detail::maximum_main_page_groups;
+            const std::uint32_t lanes = 4;
+            const std::uint32_t window = 2048;
+            const std::uint32_t logical_pages =
+                1 + (window - 1) / static_cast<std::uint32_t>(ninfer::kPagedKVPageSize); // 32
+            const std::uint64_t ceiling = lanes * logical_pages; // C×L = 128
+            // (a) N > C: the ceiling is not raised to N×L (checkpoints live in the host tier).
+            {
+                ninfer::ContextCacheOptions cache;
+                cache.checkpoint_sessions = 8;
+                failures += check(maximum_main_page_groups(lanes, logical_pages, cache) == ceiling,
+                                  "device ceiling must stay C×L with N > C");
+            }
+            // (b) N < C.
+            {
+                ninfer::ContextCacheOptions cache;
+                cache.checkpoint_sessions = 2;
+                failures += check(maximum_main_page_groups(lanes, logical_pages, cache) == ceiling,
+                                  "device ceiling must stay C×L with N < C");
+            }
+            // (c) checkpoint_sessions unset.
+            {
+                ninfer::ContextCacheOptions cache;
+                failures += check(maximum_main_page_groups(lanes, logical_pages, cache) == ceiling,
+                                  "device ceiling must stay C×L with no checkpoint sessions");
+            }
+            // Hybrid mode: the derivation still fills the host fields (4 × 32 pages × 256 KiB =
+            // 32 MiB); the Hybrid call site zeroes them before/after the call, which is what the
+            // RAM warning's mode gate relies on.
+            {
+                ninfer::ContextCacheOptions cache;
+                cache.mode = ninfer::ContextCacheMode::Hybrid;
+                cache.checkpoint_sessions = 4;
+                resolve_checkpoint_space(cache, 2048, 4,
+                                         /*host_kv_group_bytes=*/1ULL << 18,
+                                         /*state_image_bytes=*/1ULL << 20);
+                failures += check(cache.checkpoint_context && *cache.checkpoint_context == 2048,
+                                  "Hybrid derivation must set the full-window checkpoint context");
+                failures += check(cache.host_kv_capacity_bytes == (32ULL << 20),
+                                  "Hybrid derivation fills host KV (the call site zeroes it)");
+            }
+
+            // Regression boundary: with N > C, an explicit --kv-capacity just above C×L×64 used to
+            // fit the old N×L ceiling. The ceiling is now C×L, so that capacity's page count
+            // exceeds it — the exact condition under which validate_target_options throws
+            // "kv_capacity is outside the usable range" (the throw needs a DeviceContext and is
+            // not unit-reachable here, so the boundary it keys on is pinned directly).
+            {
+                ninfer::ContextCacheOptions cache;
+                cache.checkpoint_sessions = 8;
+                const std::uint32_t capacity =
+                    lanes * window + static_cast<std::uint32_t>(ninfer::kPagedKVPageSize);
+                const std::uint32_t pages =
+                    1 + (capacity - 1) / static_cast<std::uint32_t>(ninfer::kPagedKVPageSize);
+                failures += check(
+                    pages > maximum_main_page_groups(lanes, logical_pages, cache),
+                    "kv_capacity just above C×L×64 must be outside the usable range");
+            }
+        }
     }
-    
+
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
     }

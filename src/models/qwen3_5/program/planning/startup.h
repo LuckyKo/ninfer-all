@@ -300,15 +300,23 @@ void resolve_host_cache_budget(ContextCacheOptions& cache, std::uint32_t private
     mandatory_images(std::uint32_t private_capacity, std::uint32_t shared_capacity,
                       std::uint64_t anchors);
     
+    // The Main KV page groups a plan may hold: the C active lanes' windows (C * L) for the legacy
+    // cache, raised to the int32 token-capacity ceiling for the hybrid cache. Checkpoint sessions
+    // live in the host (RAM) tier at full size, so they do not raise the device ceiling.
+    [[nodiscard]] std::uint64_t
+    maximum_main_page_groups(std::uint32_t concurrency, std::uint32_t logical_pages,
+                             const ContextCacheOptions& cache);
+    
     // Resolves the checkpoint space (N conversations of M tokens each) into the plan's Host
     // capacities: Host KV bytes from N × ceil(M/64) × page_stride, state slots from the checkpoint
-    // inventory, and the private-continuation catalog. Explicit --host-kv-mib / --host-state-slots /
-    // --max-private-continuations / --kv-capacity / --device-state-slots win for the value they name.
+    // inventory, and the private-continuation catalog. Checkpoints stay full-size (max_context) in
+    // the host (RAM) tier; only active sessions live on the device (VRAM) tier.
+    // Explicit --host-kv-mib / --host-state-slots / --max-private-continuations / --device-state-slots
+    // win for the value they name.
     // Keeps the checkpoint_sessions / checkpoint_context intent fields set after resolving, so
     // the pressure planner can protect the reserved bound checkpoint sessions.
     void resolve_checkpoint_space(ContextCacheOptions& cache, std::uint32_t capacity,
                                   std::uint32_t max_concurrency,
-                                  std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes,
-                                  std::uint32_t& kv_capacity_tokens);
+                                  std::uint64_t host_kv_group_bytes, std::uint64_t state_image_bytes);
     
     } // namespace ninfer::models::qwen3_5::detail
