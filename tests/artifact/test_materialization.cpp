@@ -732,12 +732,12 @@ void pipeline_rank_placement() {
 }
 
 // A rank whose placements are all transcoded or rebased stages no copy ranges, so the staging
-// pass never runs for it and BUG_0007's `ranges.empty()` branch is entered: it drains the
-// transfer stream that the rank's tail and zero fills were queued on. This check pins the plan
-// shape that reaches that branch and the tail's expected contents.
-// BUG_0008 result: the branch is not load-bearing today. The transcoded upload syncs the same
-// stream in place, and a freshly cudaMalloc'd arena reads as zero even with the tail fill
-// deleted, so removing the drain does not fail this check. It is branch coverage, not a guard.
+// pass never runs for it and materializer's `ranges.empty()` path is taken. BUG_0007 moved the
+// rank's tail and zero fills onto its transfer stream; BUG_0009 removed the drain that path used
+// to carry, because a rank reaches it only through a transcoded or rebased upload, which
+// synchronizes that same stream in place. This check pins the plan shape that reaches the path.
+// It is branch coverage, not a guard for the fill: a freshly cudaMalloc'd arena reads as zero
+// even with the tail fill deleted, so the tail assertion pins expected contents only.
 void tail_only_rank_takes_the_unstaged_path(DeviceContext& device) {
     const std::array<int, 2> ids{0, 0};
     DeviceContext split{std::span<const int>(ids)};
@@ -780,7 +780,7 @@ void tail_only_rank_takes_the_unstaged_path(DeviceContext& device) {
 
     auto backing = materialize(reader, MaterializationPlan(plan), split);
     // upload_seconds is a sentinel: it stays 0 when no rank staged any ranges, which is exactly
-    // the condition that enters BUG_0007's drain branch.
+    // the condition that takes materializer's no-staging path.
     require(backing.stats().device_capacity_by_rank ==
                 std::vector<std::uint64_t>{0, target.bytes + kTail} &&
                 backing.stats().h2d_bytes == target.bytes &&

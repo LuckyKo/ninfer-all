@@ -441,10 +441,6 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
     std::vector<std::vector<CopyRange>> ranges_by_rank(rank_count);
     std::vector<const DevicePlacement*> transcoded;
     std::vector<const DevicePlacement*> rebased;
-    // Ranks that hold arena writes outside the staged ranges below: the tail fills and the
-    // selected-piece zero-fills. Those streams are drained by the staging pass, so a rank that
-    // runs no staging pass needs its own drain.
-    std::vector<bool> unstaged_writes(rank_count, false);
     // Bytes of selected pieces that no run fills: the alignment between a small piece's planes,
     // zeroed instead of uploaded.
     std::uint64_t zeroed = 0;
@@ -456,8 +452,9 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
         if (placement.tail != 0) {
             const ScopedRank bound(device, placement.rank);
             // Every write to a rank arena goes on that rank's transfer stream: a plain cudaMemset
-            // joins the legacy stream, which is unordered with a non-blocking stream.
-            unstaged_writes[placement.rank] = true;
+            // joins the legacy stream, which is unordered with a non-blocking stream. A placement
+            // with a tail either stages copy ranges, drained by its rank's staging pass, or is
+            // transcoded/rebased, whose uploads sync the same stream.
             check_cuda(cudaMemsetAsync(destination + placement.bytes, 0, placement.tail,
                                        device.transfer_stream_for_rank(placement.rank)),
                        "zero a device tail");
@@ -482,8 +479,8 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
                 // The fill goes on the rank's transfer stream, the stream every copy of this piece
                 // is issued on: a plain cudaMemset joins the legacy stream, which is unordered with
                 // a non-blocking stream, and a legacy fill can land after the copies and wipe the
-                // piece. Recorded so a rank with no staged ranges still gets drained.
-                unstaged_writes[placement.rank] = true;
+                // piece. This placement always stages at least one run, so the rank's staging pass
+                // below drains the stream this fill was queued on.
                 check_cuda(cudaMemsetAsync(destination, 0, placement.bytes,
                                            device.transfer_stream_for_rank(placement.rank)),
                            "zero a selected piece");
@@ -564,13 +561,11 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
     for (std::size_t rank = 0; rank < rank_count; ++rank) {
         auto& ranges = ranges_by_rank[rank];
         if (ranges.empty()) {
-            // No staging pass runs for this rank, so nothing below drains the transfer stream that
-            // its tail fills and zero-fills were queued on.
-            if (unstaged_writes[rank]) {
-                const ScopedRank bound(device, rank);
-                check_cuda(cudaStreamSynchronize(device.transfer_stream_for_rank(rank)),
-                           "settle the unstaged arena writes of a rank");
-            }
+            // Nothing to stage, and nothing to drain: the only placements that queue an arena write
+            // without pushing a copy range are transcoded and rebased ones, and both synchronize this
+            // rank's transfer stream in place above. Every other placement with a tail or a
+            // selected-piece zero-fill also pushes at least one range (selected_runs is never empty
+            // and a tensor's encoded size is always nonzero), so the staging pass below drains it.
             continue;
         }
         uploaded_any = true;
