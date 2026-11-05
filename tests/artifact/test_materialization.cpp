@@ -2,6 +2,7 @@
 #include "artifact/fixture.h"
 #include "artifact/permute_row_split.h"
 #include "artifact/selection.h"
+#include "artifact/transcode.h"
 #include "artifact/views.h"
 #include "core/device.h"
 #include "core/device_buffer.h"
@@ -408,6 +409,11 @@ void failure_and_host_only(DeviceContext& device) {
 // half alone has back-to-back destination lines, packed on the host before one copy; both halves
 // interleave their lines in the file, which leave as 2D copies. Two rows leave alignment between
 // a piece's planes that no run fills: each piece must hold exactly its selected bytes and zeros.
+// This byte comparison is the discriminating guard for BUG_0007's zero-fill stream conversion:
+// reverting that fill to a legacy-stream cudaMemset fails here deterministically (BUG_0010
+// mutation matrix: exit 1 on 3/3 runs), because the fill lands after the run copies and wipes the
+// piece. The tail fill needs no such guard: nothing in the materialization pass writes those
+// bytes, and this fixture's arena is a fresh cudaMalloc, which reads as zero.
 void selected_upload(DeviceContext& device) {
     Fixture fixture;
     fixture.write(true);
@@ -543,6 +549,72 @@ void selected_panel(DeviceContext& device) {
         }
     }
     require(got == want, "a selected piece in the panel layout is not its permuted bytes");
+}
+
+// A transcoded upload is the one arena write that does not pass through the staged direct-I/O
+// pipeline: it copies a host buffer straight into the rank's arena, and the panel permutation
+// issued right after it runs on that rank's transfer stream. A plain cudaMemcpy from pageable
+// memory is not host-complete when it returns (core/arena.cu), and every DeviceContext stream is
+// non-blocking, so an upload left on the legacy stream is unordered against the permute that reads
+// it. The object is deliberately large: the race was measured to vanish at or below ~256 KiB
+// (core/arena.cu, tests/test_device_buffer_visibility.cu), so a fixture of this size is what makes
+// the ordering observable. upload_device_objects ends with a cudaDeviceSynchronize for every
+// permuted rank, which is what makes the readback below deterministic.
+void transcoded_upload_is_permuted_after_it_lands(DeviceContext& device) {
+    const std::uint64_t shape[] = {8192, 130};
+    const auto stored  = weight_geometry(QType::Q8_G32_FP16, QuantLayout::RowSplit, shape);
+    const auto target  = weight_geometry(QType::Q4_G64_FP16, QuantLayout::RowSplit, shape);
+    // The shared fixture already carries objects at the start of the payload; this one is appended
+    // after them so the ranges do not overlap.
+    const std::uint64_t offset = 4096;
+
+    Fixture fixture;
+    fixture.root["objects"].push_back({{"id", "head"},
+                                       {"kind", "tensor"},
+                                       {"shape", {shape[0], shape[1]}},
+                                       {"format", "q8_g32_fp16"},
+                                       {"layout", "row_split_k128_v1"},
+                                       {"offset", offset},
+                                       {"bytes", stored.bytes}});
+    fixture.payload.resize(offset + stored.bytes);
+    for (std::uint64_t i = 0; i < stored.bytes; ++i) {
+        fixture.payload[offset + i] = std::byte((i * 37 + 11) % 251);
+    }
+    fixture.root["files"] =
+        Json::array({{{"path", nullptr}, {"payload_bytes", fixture.payload.size()}}});
+    fixture.write();
+
+    Reader reader(fixture.entry);
+    Binder binder(reader);
+    const ObjectHandle head = reader.find("head");
+    binder.require_device(head);
+    binder.transcode_device(head, QType::Q4_G64_FP16);
+    binder.panel_device(head);
+    auto backing = materialize(reader, std::move(binder).finish(), device);
+
+    // Reference: the same requantisation on the host, then the same permute kernel on a scratch
+    // buffer whose contents are known to be present (the copy into it is awaited before launching).
+    std::vector<std::byte> plain(target.bytes);
+    transcode_row_split(QType::Q4_G64_FP16, std::span<const std::uint64_t>(shape, 2),
+                        std::span<const std::byte>(fixture.payload.data() + offset, stored.bytes),
+                        std::span<std::byte>(plain.data(), plain.size()));
+    void* scratch = nullptr;
+    CUDA_CHECK(cudaMalloc(&scratch, plain.size()));
+    CUDA_CHECK(cudaMemcpy(scratch, plain.data(), plain.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    permute_row_split_to_panel(target, static_cast<std::byte*>(scratch), nullptr);
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    std::vector<std::byte> want(plain.size());
+    CUDA_CHECK(cudaMemcpy(want.data(), scratch, want.size(), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaFree(scratch));
+
+    const auto& parent = backing.device_parent(head);
+    require(parent.geometry.layout == QuantLayout::RowSplitPanel &&
+                parent.geometry.bytes == target.bytes,
+            "a transcoded placement was not laid out and sized as its target format");
+    std::vector<std::byte> got(target.bytes);
+    CUDA_CHECK(cudaMemcpy(got.data(), parent.data, got.size(), cudaMemcpyDeviceToHost));
+    require(got == want, "the panel permutation read a transcoded upload before it landed");
 }
 
 void file_roundtrip(DeviceContext& device, const std::filesystem::path& path, bool writer_fixture) {
@@ -824,6 +896,7 @@ int main(int argc, char** argv) {
         selected_upload(device);
         selected_nvfp4(device);
         selected_panel(device);
+        transcoded_upload_is_permuted_after_it_lands(device);
         pipeline_rank_placement();
         tail_only_rank_takes_the_unstaged_path(device);
 #if defined(NINFER_TEST_LINK_WRAP)
