@@ -554,6 +554,27 @@ public:
                         (entry.session && (!base.context_cache().session_key ||
                                            *entry.session != *base.context_cache().session_key ||
                                            !base.context_cache().update_session_index));
+                    // Rolling replacement.  A re-touch of a checkpoint that no longer holds any
+                    // Device resource cannot publish a second owner beside it: the private
+                    // catalogue is full, and the only way to obtain a vacant slot is for the
+                    // pressure planner to evict another session.  Every catalogued session in a
+                    // host-tier checkpoint configuration is already device-free, so that eviction
+                    // frees nothing on the Device and destroys a restorable checkpoint.  The
+                    // matched entry is a strict prefix of this request, so consume its slot
+                    // instead: the checkpoint is promoted into the active lane and republished in
+                    // place.  An explicit boundary at the frontier is a promise that the prefix
+                    // stays published, so it is not rolled over.
+                    if (retain && base.summary().publish_continuation && !declares_boundary_here &&
+                        !std::any_of(catalog_.begin(),
+                                     catalog_.begin() +
+                                         static_cast<std::ptrdiff_t>(catalog_count_),
+                                     [](const CatalogEntry& slot) {
+                                         return slot.state == CatalogState::Vacant;
+                                     }) &&
+                        program.retained_device_kv_pages(*entry.handle).main == 0 &&
+                        program.retained_device_kv_pages(*entry.handle).backend == 0) {
+                        retain = false;
+                    }
                     // A request that consumes its conversation at a long anchor rewrites it from
                     // there, and the turns above the anchor go. Where the anchor forks into a new
                     // branch as the cache stands -- its state and KV fit beside the conversation

@@ -45,6 +45,9 @@ vcpkg_installed/
 /tmp/
 /tmp-*/
 /AGENTS.override.md
+# Local bug tracker + agent lessons (kept out of the repo, like AgentCascade)
+/.bug_tracker/
+/.agent_lessons/
 /logs/
 *.log
 *.tmp

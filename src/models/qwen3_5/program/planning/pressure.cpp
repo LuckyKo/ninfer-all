@@ -19,6 +19,18 @@ namespace ninfer::models::qwen3_5::detail {
 
 namespace {
 
+// Joint-pressure claim bail reasons, surfaced in the [eval_pressure] trace so the
+// gate that discarded a candidate is identifiable.
+enum PressureClaimFail : int {
+    kPressureClaimOk = 0,
+    kPressureClaimStateInvalid,
+    kPressureClaimStateProtected,
+    kPressureClaimStateConflict,
+    kPressureClaimPageInvalid,
+    kPressureClaimPageProtected,
+    kPressureClaimPageConflict,
+};
+
 struct KVPressureSelection {
     std::vector<qwen3_5::detail::PressureKVDecision> actions;
     std::vector<runtime::ContextTransferRequirement> transfer_requirements;
@@ -1414,31 +1426,34 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
     // first publication invalidate the next while both effects had already been credited.
     std::vector<PressureSelectedState>& pressure_states = pressure_state_scratch_;
     pressure_states.clear();
+    pressure_claim_fail_reason_ = kPressureClaimOk;
 
     const auto append_pressure_targets = [&](const qwen3_5::detail::PressureDecision& option,
                                              const SequenceState* sequence,
-                                             const SharedPrefixState* shared) {
+                                             const SharedPrefixState* shared) -> int {
         for (const qwen3_5::detail::PressureStateDecision change : option.state_changes) {
             std::optional<StateImageHandle> state;
             switch (change) {
             case qwen3_5::detail::PressureStateDecision::None:
-                return false;
+                return kPressureClaimStateInvalid;
             case qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate:
             case qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost:
             case qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate:
-                if (sequence == nullptr) { return false; }
+                if (sequence == nullptr) { return kPressureClaimStateInvalid; }
                 state = sequence->state.read;
                 break;
             case qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate:
             case qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost:
             case qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate:
-                if (sequence == nullptr || !sequence->rewrite_state) { return false; }
+                if (sequence == nullptr || !sequence->rewrite_state) {
+                    return kPressureClaimStateInvalid;
+                }
                 state = *sequence->rewrite_state;
                 break;
             case qwen3_5::detail::PressureStateDecision::DropSharedDeviceDuplicate:
             case qwen3_5::detail::PressureStateDecision::DemoteSharedToHost:
             case qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate:
-                if (shared == nullptr) { return false; }
+                if (shared == nullptr) { return kPressureClaimStateInvalid; }
                 state = shared->state;
                 break;
             }
@@ -1447,14 +1462,24 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             const auto existing = std::find_if(
                 pressure_states.begin(), pressure_states.end(),
                 [&](const PressureSelectedState& selected) { return selected.state == *state; });
-            if (!state_store->valid(*state) ||
-                (protected_state && !pressure_state_drops_host(change)) ||
-                existing != pressure_states.end()) {
-                return false;
+            if (!state_store->valid(*state)) {
+                return kPressureClaimStateInvalid;
+            }
+            if (protected_state && !pressure_state_drops_host(change)) {
+                return kPressureClaimStateProtected;
+            }
+            if (existing != pressure_states.end()) {
+                // A same-kind demote on a shared StateImage is idempotent: the joint
+                // projected residency is identical and the transaction's demote registry
+                // runs the device-to-host transfer once. A duplicate host-drop would try to
+                // drop the same replica twice, so it still invalidates the candidate.
+                if (existing->kind == change && pressure_state_demotes(change)) { continue; }
+                return kPressureClaimStateConflict;
             }
             const StateReplicaResidency residency = state_store->residency(*state);
             PressureSelectedState selected{
                 .state  = *state,
+                .kind   = change,
                 .device = residency == StateReplicaResidency::DeviceOnly ||
                           residency == StateReplicaResidency::Both,
                 .host = residency == StateReplicaResidency::HostOnly ||
@@ -1475,17 +1500,17 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
         const auto append_pages = [&](const KVAddressSpaceStore* addresses,
                                       const LogicalKVPageStore* pages,
                                       std::optional<KVAddressSpaceHandle> address,
-                                      const qwen3_5::detail::PressureKVDecision& action) {
+                                      const qwen3_5::detail::PressureKVDecision& action) -> int {
             if (action.kind == qwen3_5::detail::PressureKVDecisionKind::None) {
-                return action.page_count == 0;
+                return action.page_count == 0 ? kPressureClaimOk : kPressureClaimPageInvalid;
             }
             if (addresses == nullptr || pages == nullptr || !address ||
                 !addresses->valid(*address) || action.page_count == 0) {
-                return false;
+                return kPressureClaimPageInvalid;
             }
             const std::uint32_t mapped = addresses->mapped_pages(*address);
             if (action.begin_page > mapped || action.page_count > mapped - action.begin_page) {
-                return false;
+                return kPressureClaimPageInvalid;
             }
             for (std::uint32_t offset = 0; offset < action.page_count; ++offset) {
                 const LogicalKVPageHandle page =
@@ -1494,12 +1519,20 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                 PressurePageScratchSlot& slot = pressure_page_scratch(*pages, page);
                 const bool protected_page     = protected_materialization_page(
                     protection, *addresses, action.begin_page + offset, page, backend);
-                if ((protected_page &&
-                     action.kind != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate) ||
-                    slot.pressure_targeted) {
-                    return false;
+                if (protected_page &&
+                    action.kind != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate) {
+                    return kPressureClaimPageProtected;
+                }
+                if (slot.pressure_targeted) {
+                    // A same-kind claim on a shared logical page is idempotent: the
+                    // projected residency is identical, so the first claim already
+                    // covers this one. Only a genuine kind conflict (demote vs
+                    // host-drop) on the same page invalidates the candidate.
+                    if (slot.claim_kind == action.kind) { continue; }
+                    return kPressureClaimPageConflict;
                 }
                 slot.pressure_targeted = true;
+                slot.claim_kind        = action.kind;
                 slot.projected         = true;
                 slot.device            = pages->device_resident(page);
                 slot.host              = pages->host_resident(page);
@@ -1509,31 +1542,50 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                     slot.device = false;
                     slot.host   = true;
                 }
+                // Record each physical page once. Owners may map the same logical page (shared
+                // prefix / restored checkpoint); the joint projection settles the replica
+                // transition from this union, not from the owner-local action counts.
+                if (pages == text_kv_pages.get()) {
+                    pressure_text_claimed_pages_.push_back(page);
+                } else {
+                    pressure_backend_claimed_pages_.push_back(page);
+                }
             }
-            return true;
+            return kPressureClaimOk;
         };
         const std::optional<KVAddressSpaceHandle> text =
             kv != nullptr ? std::optional<KVAddressSpaceHandle>(kv->text) : std::nullopt;
         const std::optional<KVAddressSpaceHandle> backend =
             kv != nullptr ? kv->backend : std::nullopt;
         for (const qwen3_5::detail::PressureKVDecision& action : option.main_kv_changes) {
-            if (!append_pages(text_kv_addresses.get(), text_kv_pages.get(), text, action)) {
-                return false;
-            }
+            const int page_fail =
+                append_pages(text_kv_addresses.get(), text_kv_pages.get(), text, action);
+            if (page_fail != kPressureClaimOk) { return page_fail; }
         }
         for (const qwen3_5::detail::PressureKVDecision& action : option.backend_kv_changes) {
-            if (!append_pages(backend_kv_addresses.get(), backend_kv_pages.get(), backend,
-                              action)) {
-                return false;
-            }
+            const int page_fail =
+                append_pages(backend_kv_addresses.get(), backend_kv_pages.get(), backend,
+                             action);
+            if (page_fail != kPressureClaimOk) { return page_fail; }
         }
-        return true;
+        return kPressureClaimOk;
     };
     detail::PressureTargetProjection projection;
     if (protection != nullptr && protection->consumed_private_source) {
         projection.source_text_prefix_fork_required    = protection->text_prefix_fork_required;
         projection.source_backend_prefix_fork_required = protection->backend_prefix_fork_required;
     }
+    // A demote / host-drop action's KV effect is not owner-additive: owners may map the same
+    // logical page (shared prefix, restored checkpoint), and that page is one physical replica.
+    // Strip the KV dimensions from each owner-local effect here and settle them once from the
+    // joint claim union after every owner has been appended. State slots stay owner-local because
+    // add_state only targets a StateImage exclusive to the owner, so no two owners can claim one.
+    const auto state_slot_effect = [](detail::PhysicalResources effect) {
+        effect.device.main_kv_pages    = 0;
+        effect.device.backend_kv_pages = 0;
+        effect.host.kv_bytes           = 0;
+        return effect;
+    };
     for (std::size_t position = 0; position < pressure_owners.size(); ++position) {
         const ContinuationHandle* owner                 = pressure_owners[position];
         const qwen3_5::detail::PressureDecision& option = pressure_options[position];
@@ -1551,7 +1603,10 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             if (option.effect.added != detail::PhysicalResources{}) { return std::nullopt; }
             private_owner_state[index] |= kOwnerEvicted;
         } else {
-            if (!append_pressure_targets(option, &continuation_states[index], nullptr)) {
+            const int claim_fail = append_pressure_targets(option, &continuation_states[index],
+                                                           nullptr);
+            if (claim_fail != kPressureClaimOk) {
+                pressure_claim_fail_reason_ = claim_fail;
                 return std::nullopt;
             }
             dropped_private[index] = option.dropped_checkpoints;
@@ -1560,11 +1615,11 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             // effect here and settle it once from the joint post-reference state below.
             projection.unique_object_delta.removed = checked_resource_sum(
                 projection.unique_object_delta.removed,
-                checked_resource_difference(option.effect.removed,
-                                            option.checkpoint_drop_effect.removed,
-                                            "pressure projection unique objects"));
-            projection.unique_object_delta.added =
-                checked_resource_sum(projection.unique_object_delta.added, option.effect.added);
+                state_slot_effect(checked_resource_difference(
+                    option.effect.removed, option.checkpoint_drop_effect.removed,
+                    "pressure projection unique objects")));
+            projection.unique_object_delta.added = checked_resource_sum(
+                projection.unique_object_delta.added, state_slot_effect(option.effect.added));
         }
     }
     for (std::size_t position = 0; position < shared_pressure_owners.size(); ++position) {
@@ -1581,14 +1636,68 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             if (option.effect.added != detail::PhysicalResources{}) { return std::nullopt; }
             shared_owner_state[index] |= kOwnerEvicted;
         } else {
-            if (!append_pressure_targets(option, nullptr, &shared_prefix_states[index])) {
+            const int claim_fail =
+                append_pressure_targets(option, nullptr, &shared_prefix_states[index]);
+            if (claim_fail != kPressureClaimOk) {
+                pressure_claim_fail_reason_ = claim_fail;
                 return std::nullopt;
             }
-            projection.unique_object_delta.removed =
-                checked_resource_sum(projection.unique_object_delta.removed, option.effect.removed);
-            projection.unique_object_delta.added =
-                checked_resource_sum(projection.unique_object_delta.added, option.effect.added);
+            projection.unique_object_delta.removed = checked_resource_sum(
+                projection.unique_object_delta.removed, state_slot_effect(option.effect.removed));
+            projection.unique_object_delta.added = checked_resource_sum(
+                projection.unique_object_delta.added, state_slot_effect(option.effect.added));
         }
+    }
+
+    // Settle the joint KV delta from the physical claim union. Each claimed page contributes at
+    // most one replica transition, however many selected owners map it.
+    const auto settle_claimed_pages = [&](LogicalKVPageStore& pages,
+                                          const std::vector<LogicalKVPageHandle>& claimed,
+                                          runtime::ContextResourceClass resource) {
+        const std::size_t stride =
+            plan_host_kv_page_layout(pages.physical_pool().geometry()).page_stride;
+        for (const LogicalKVPageHandle page : claimed) {
+            const PressurePageScratchSlot* slot = find_pressure_page_scratch(pages, page);
+            if (slot == nullptr || !slot->projected) {
+                throw std::logic_error("pressure claimed page has no joint projection");
+            }
+            const bool device_before = pages.device_resident(page);
+            const bool host_before   = pages.host_resident(page);
+            detail::PhysicalResources removed;
+            detail::PhysicalResources added;
+            if (device_before != slot->device) {
+                if (resource == runtime::ContextResourceClass::MainKV) {
+                    if (device_before) {
+                        removed.device.main_kv_pages = 1;
+                    } else {
+                        added.device.main_kv_pages = 1;
+                    }
+                } else {
+                    if (device_before) {
+                        removed.device.backend_kv_pages = 1;
+                    } else {
+                        added.device.backend_kv_pages = 1;
+                    }
+                }
+            }
+            if (host_before && !slot->host) {
+                removed.host.kv_bytes = stride;
+            } else if (!host_before && slot->host && host_kv_extents != nullptr) {
+                // A demote routed to the disk tier (no host arena) keeps no host occupancy; the
+                // disk-spill path persists the pages instead.
+                added.host.kv_bytes = stride;
+            }
+            projection.unique_object_delta.removed =
+                checked_resource_sum(projection.unique_object_delta.removed, removed);
+            projection.unique_object_delta.added =
+                checked_resource_sum(projection.unique_object_delta.added, added);
+        }
+    };
+    settle_claimed_pages(*text_kv_pages, pressure_text_claimed_pages_,
+                         runtime::ContextResourceClass::MainKV);
+    if (backend_kv_pages) {
+        settle_claimed_pages(*backend_kv_pages, pressure_backend_claimed_pages_,
+                             runtime::ContextResourceClass::BackendKV);
     }
 
     const auto final_state_placement = [&](StateImageHandle state) {
@@ -2300,7 +2409,11 @@ bool ProgramImpl::compose_pressure_candidate(
                   << " demote_options=" << demote_options
                   << " option_effect_removed.main_kv=" << option_effect_removed;
         if (!projection) {
-            std::cerr << " -> NULLOPT (candidate discarded)\n";
+            std::cerr << " -> NULLOPT (candidate discarded";
+            if (pressure_claim_fail_reason_ != kPressureClaimOk) {
+                std::cerr << ", claim_fail=" << pressure_claim_fail_reason_;
+            }
+            std::cerr << ")\n";
         } else {
             std::cerr << " -> removed.main_kv=" << projection->unique_object_delta.removed
                       .device.main_kv_pages
@@ -2505,7 +2618,9 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
     }
     const std::optional<MaterializationSourceProtection> protection =
         materialization_source_protection(details);
-    if (!protection) { return runtime::PreflightStatus::StalePolicyState; }
+    if (!protection) {
+        return runtime::PreflightStatus::StalePolicyState;
+    }
     if (!physical_peak_fits(details.demand.physical_peak_additional,
                             details.demand.planned_released)) {
         return runtime::PreflightStatus::StalePolicyState;
