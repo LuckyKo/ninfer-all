@@ -3437,6 +3437,234 @@ void test_two_owners_jointly_close_pressure() {
             "planner did not combine preserving targets from two owners");
 }
 
+// A minimal physical model of a shared logical KV page / StateImage under a pressure demote,
+// mirroring ProgramImpl's multi-owner demote bookkeeping (program_impl.h PressureDemoteRegistry +
+// materialization.cpp prepare_kv/publish_kv DemoteToHost). Several owners can claim the same page
+// in one transaction; the device-to-host transfer must run once. prepare pins/copies only the
+// not-yet-reserved pages and registers every claimed page; publish drops the device replica only
+// for the pages this row pinned. Without the registry, a second prepare of a pinned page would see
+// source_pins != 0 and throw "pressure KV replica changed before transfer".
+struct SharedDemoteModel {
+    struct Page {
+        bool device_resident = true;
+        bool host_resident   = false;
+        std::uint32_t source_pins = 0;
+    };
+    struct StateImage {
+        bool device_resident   = true;
+        bool host_resident     = false;
+        bool transfer_reserved = false;
+    };
+
+    std::vector<Page> pages;
+    std::vector<StateImage> states;
+    std::vector<std::size_t> kv_registry;    // PressureDemoteRegistry::kv_pages
+    std::vector<std::size_t> state_registry; // PressureDemoteRegistry::state_images
+
+    std::size_t add_page() {
+        pages.push_back(Page{});
+        return pages.size() - 1;
+    }
+    std::size_t add_state() {
+        states.push_back(StateImage{});
+        return states.size() - 1;
+    }
+
+    // prepare_kv (DemoteToHost): pin/copy only the not-yet-reserved pages; register every claimed
+    // page. Returns this row's demote_pages (the subset it actually pinned and copied).
+    std::vector<std::size_t> prepare(std::initializer_list<std::size_t> claimed) {
+        std::vector<std::size_t> demote;
+        for (const std::size_t page : claimed) {
+            if (std::find(kv_registry.begin(), kv_registry.end(), page) != kv_registry.end()) {
+                continue; // an earlier row already reserved this shared page
+            }
+            const Page& replica = pages.at(page);
+            if (!replica.device_resident || replica.source_pins != 0 || replica.host_resident) {
+                throw std::logic_error("pressure KV replica changed before transfer");
+            }
+            demote.push_back(page);
+        }
+        for (const std::size_t page : claimed) { kv_registry.push_back(page); }
+        for (const std::size_t page : demote) {
+            Page& replica = pages.at(page);
+            replica.source_pins++;     // pin the device source
+            replica.host_resident = true; // the D2H copy lands
+        }
+        return demote;
+    }
+
+    // publish_kv (DemoteToHost): drop the device replica only for the pages this row pinned.
+    void publish(const std::vector<std::size_t>& demote_pages) {
+        for (const std::size_t page : demote_pages) {
+            Page& replica = pages.at(page);
+            replica.source_pins--;
+            replica.device_resident = false;
+        }
+    }
+
+    // Device KV occupancy: the number of device-resident pages (models dev_main_kv{occ}).
+    std::size_t device_occupancy() const {
+        std::size_t occ = 0;
+        for (const Page& replica : pages) { occ += replica.device_resident ? 1 : 0; }
+        return occ;
+    }
+
+    // prepare_kv (DropDeviceDuplicate): the page is already host-resident; register every claimed
+    // page and return this row's demote_pages (the pages it must drop). A shared page an earlier
+    // row already registered is excluded, so a shared page is dropped exactly once.
+    std::vector<std::size_t> prepare_drop_device(std::initializer_list<std::size_t> claimed) {
+        std::vector<std::size_t> demote;
+        for (const std::size_t page : claimed) {
+            if (std::find(kv_registry.begin(), kv_registry.end(), page) != kv_registry.end()) {
+                continue; // an earlier row already registered this shared page
+            }
+            const Page& replica = pages.at(page);
+            if (!replica.host_resident) {
+                throw std::logic_error("pressure KV replica changed before transfer");
+            }
+            demote.push_back(page);
+        }
+        for (const std::size_t page : claimed) { kv_registry.push_back(page); }
+        return demote;
+    }
+
+    // Unguarded twin of prepare_drop_device (no registry membership check): models the pre-fix
+    // behaviour where a second owner's DropDeviceDuplicate row re-claims the shared page.
+    std::vector<std::size_t> prepare_drop_device_unguarded(
+        std::initializer_list<std::size_t> claimed) {
+        std::vector<std::size_t> demote;
+        for (const std::size_t page : claimed) {
+            if (!pages.at(page).host_resident) {
+                throw std::logic_error("pressure KV replica changed before transfer");
+            }
+            demote.push_back(page);
+        }
+        return demote;
+    }
+
+    // publish_kv (DropDeviceDuplicate): drop the device replica only for the pages this row claimed.
+    void publish_drop_device(const std::vector<std::size_t>& demote_pages) {
+        for (const std::size_t page : demote_pages) {
+            pages.at(page).device_resident = false;
+        }
+    }
+
+    // State demote: skip begin_device_to_host when the image is already reserved by an earlier row.
+    // Returns true when this row reserved the transfer (and must publish it).
+    bool prepare_state(std::size_t image) {
+        if (std::find(state_registry.begin(), state_registry.end(), image) !=
+            state_registry.end()) {
+            return false;
+        }
+        StateImage& replica = states.at(image);
+        if (!replica.device_resident || replica.host_resident) {
+            throw std::logic_error("pressure State replica changed before transfer");
+        }
+        replica.transfer_reserved = true;
+        state_registry.push_back(image);
+        return true;
+    }
+    void publish_state(std::size_t image, bool reserved) {
+        if (!reserved) { return; }
+        StateImage& replica = states.at(image);
+        replica.transfer_reserved = false;
+        replica.host_resident     = true;
+        replica.device_resident   = false;
+    }
+};
+
+void test_two_owners_demote_one_shared_page_once() {
+    // Two owners claim the same shared KV page (and one shared StateImage) in one pressure
+    // transaction. The demote-idempotency registry must run the device-to-host transfer once:
+    // the second owner's prepare skips the pin/copy/publish (no double source_pins) and no
+    // "pressure KV replica changed before transfer" logic_error fires.
+    SharedDemoteModel model;
+    const std::size_t page  = model.add_page();
+    const std::size_t image = model.add_state();
+
+    // Owner 1 claims the shared page + state.
+    const std::vector<std::size_t> first_kv = model.prepare({page});
+    const bool first_state_reserved         = model.prepare_state(image);
+    require(first_kv.size() == 1 && first_kv[0] == page,
+            "first owner must pin and copy the shared page");
+    require(first_state_reserved, "first owner must reserve the shared state transfer");
+    require(model.pages.at(page).source_pins == 1,
+            "shared page must be pinned exactly once after the first prepare");
+
+    // Owner 2 claims the same shared page + state.
+    const std::vector<std::size_t> second_kv = model.prepare({page});
+    const bool second_state_reserved         = model.prepare_state(image);
+    require(second_kv.empty(),
+            "second owner's prepare must skip the shared page (no double pin/copy)");
+    require(!second_state_reserved,
+            "second owner's prepare must skip the shared state transfer");
+    require(model.pages.at(page).source_pins == 1,
+            "second owner must not double-pin the shared page");
+
+    // Publish: the device replica drops exactly once; no double drop, no pin underflow.
+    model.publish(first_kv);
+    model.publish(second_kv);
+    model.publish_state(image, first_state_reserved);
+    model.publish_state(image, second_state_reserved);
+    require(!model.pages.at(page).device_resident && model.pages.at(page).source_pins == 0,
+            "shared page device replica must drop exactly once with the pin released");
+    require(model.states.at(image).host_resident && !model.states.at(image).device_resident &&
+                !model.states.at(image).transfer_reserved,
+            "shared state image must demote to host exactly once");
+
+    // Negative control: without the registry skip, a second prepare of an already-pinned page
+    // trips the replica invariant (proves the invariant the fix locks is real).
+    SharedDemoteModel raw;
+    const std::size_t raw_page = raw.add_page();
+    raw.pages.at(raw_page).source_pins   = 1;
+    raw.pages.at(raw_page).host_resident = true;
+    bool threw = false;
+    try {
+        (void)raw.prepare({raw_page});
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    require(threw, "a second prepare of a pinned shared page must trip the replica invariant");
+}
+
+void test_two_owners_drop_device_duplicate_once() {
+    // After 128d1069, victims are usually already host-resident, so the planner emits
+    // DropDeviceDuplicate (the dominant kind). Two owners claiming the same shared page must
+    // drop the device replica exactly once and free the device KV occupancy.
+    SharedDemoteModel model;
+    const std::size_t page = model.add_page();
+    model.pages.at(page).host_resident = true; // already host-resident
+    require(model.device_occupancy() == 1, "device occupancy must start at one page");
+
+    const std::vector<std::size_t> first = model.prepare_drop_device({page});
+    require(first.size() == 1 && first[0] == page,
+            "first owner must claim the shared page for a device drop");
+    const std::vector<std::size_t> second = model.prepare_drop_device({page});
+    require(second.empty(),
+            "second owner's drop must skip the shared page (no double drop)");
+
+    model.publish_drop_device(first);
+    model.publish_drop_device(second);
+    require(!model.pages.at(page).device_resident,
+            "shared page device replica must drop exactly once");
+    require(model.device_occupancy() == 0,
+            "device KV occupancy must drop to zero after the drop");
+
+    // Negative control: the unguarded path (no registry) re-claims the same page on a second
+    // owner, which would double-drop it and leak the device KV. Proves the guard is live.
+    SharedDemoteModel raw;
+    const std::size_t raw_page = raw.add_page();
+    raw.pages.at(raw_page).host_resident = true;
+    (void)raw.prepare_drop_device({raw_page});
+    const std::vector<std::size_t> raw_guarded = raw.prepare_drop_device({raw_page});
+    require(raw_guarded.empty(),
+            "registry guard must dedup the second owner's device drop");
+    const std::vector<std::size_t> raw_unguarded =
+        raw.prepare_drop_device_unguarded({raw_page});
+    require(raw_unguarded.size() == 1 && raw_unguarded[0] == raw_page,
+            "without the registry guard the shared page would be double-dropped");
+}
+
 void test_rank_private_owners_by_recency_ranks_every_private_owner() {
     using namespace ninfer::runtime;
     const std::vector<MaterializationOwnerPolicy> policies{
@@ -6244,6 +6472,10 @@ int main() {
     run_test("cumulative owner target",
              test_cumulative_owner_target_closes_pressure_without_eviction);
     run_test("joint two-owner pressure", test_two_owners_jointly_close_pressure);
+    run_test("two owners demote one shared page exactly once",
+             test_two_owners_demote_one_shared_page_once);
+    run_test("two owners drop a host-resident shared device page exactly once",
+             test_two_owners_drop_device_duplicate_once);
     run_test("validate complete materialization result before adoption",
              test_materialization_result_is_validated_before_any_adoption);
     run_test("materialization result checkpoint identity",
