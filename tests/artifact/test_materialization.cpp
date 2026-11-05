@@ -869,6 +869,106 @@ void tail_only_rank_takes_the_unstaged_path(DeviceContext& device) {
             "the tail of a rank that staged no ranges was not zero before the arena was read");
 }
 
+// BUG_0011 sub-item: the tail fill is load-bearing (kernels read whole K steps past the object end
+// and expect zeros), but every assertion written against it so far was vacuous: an owning arena is
+// only memset when --wddm-evictable-budget is on and a fresh cudaMalloc reads as zero on this box,
+// so deleting the fill entirely still passed (BUG_0008). A pool-backed materialization borrows its
+// arena through DeviceArena(DeviceSpan) (src/core/arena.cu:229), which never zeroes the storage, so
+// the test can dirty the exact tail region before the upload and turn "the tail reads zero" into an
+// invariant that can actually fail.
+//
+// What this does NOT guard: the *stream* the fill uses. Within the upload pass nothing else
+// writes past placement.bytes (placement tails are disjoint by binder construction), so a
+// legacy-stream cudaMemset and a transfer-stream cudaMemsetAsync are indistinguishable from a
+// host readback; mutating the fill back to cudaMemset does not fail this check (measured:
+// exit 0, 3/3). Only a consumer issued on the rank's non-blocking stream that reads those
+// bytes could tell them apart, and the upload pass has none.
+void dirty_pool_arena_tail_is_zeroed_by_the_fill(DeviceContext& device) {
+    if (!EvictableWeightPool::supported(device)) {
+        std::cout << "note: VMM unsupported, dirty-tail guard not exercised\n";
+        return;
+    }
+    constexpr std::uint64_t kChunk = EvictableWeightPool::kChunkBytes;
+    constexpr std::uint64_t kTail  = 256;
+    constexpr std::uint64_t kAt    = 4096;
+    const std::uint64_t shape[]    = {2, 130};
+    const auto geometry            = weight_geometry(QType::Q8_G32_FP16, QuantLayout::RowSplit, shape);
+
+    Fixture fixture;
+    fixture.root["objects"].push_back({{"id", "q8"},
+                                       {"kind", "tensor"},
+                                       {"shape", {shape[0], shape[1]}},
+                                       {"format", "q8_g32_fp16"},
+                                       {"layout", "row_split_k128_v1"},
+                                       {"offset", kAt},
+                                       {"bytes", geometry.bytes}});
+    fixture.payload.resize(kAt + geometry.bytes);
+    for (std::uint64_t i = 0; i < geometry.bytes; ++i) {
+        fixture.payload[kAt + i] = std::byte((i * 37 + 11) % 251);
+    }
+    fixture.root["files"] =
+        Json::array({{{"path", nullptr}, {"payload_bytes", fixture.payload.size()}}});
+    fixture.write();
+
+    Reader reader(fixture.entry);
+    Binder binder(reader);
+    const ObjectHandle q8 = reader.find("q8");
+    binder.require_device(q8);
+    binder.evict_device(q8, 700);  // keeps the placement on rank 0, at a chunk-aligned offset
+    binder.device_tail(q8, kTail);
+    const auto plan = std::move(binder).finish(kChunk);
+    require(plan.device_rank_count() == 1 && plan.device_objects.size() == 1 &&
+                plan.device_objects.front().rank == 0 &&
+                plan.device_objects.front().tail == kTail &&
+                plan.evictable_tail_bytes == geometry.bytes + kTail &&
+                plan.device_capacity(0) == plan.evictable_tail_offset + geometry.bytes + kTail,
+            "the tail-bearing placement was not planned as the pool's evictable tail");
+
+    auto pool = std::make_unique<EvictableWeightPool>(
+        device, EvictableWeightPool::Config{
+                    .arena_bytes = static_cast<std::size_t>(plan.device_capacity(0)),
+                    .evictable_tail_bytes = static_cast<std::size_t>(plan.evictable_tail_bytes)});
+    // Dirty the region the fill must clear, then prove it is dirty. The legacy-stream sync makes
+    // that write land before materialization queues anything on the non-blocking transfer stream;
+    // without it the dirt could arrive after the fill and the guard would flake rather than fail.
+    std::byte* const tail = static_cast<std::byte*>(pool->arena().data) +
+                            plan.device_objects.front().offset + geometry.bytes;
+    CUDA_CHECK(cudaMemset(tail, 0xA5, kTail));
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    std::vector<std::byte> before(kTail);
+    CUDA_CHECK(cudaMemcpy(before.data(), tail, before.size(), cudaMemcpyDeviceToHost));
+    require(std::all_of(before.begin(), before.end(),
+                        [](std::byte value) { return value != std::byte{0}; }),
+            "the tail region was already clean before materialization, so the fill cannot be "
+            "distinguished from a zero-initialized arena");
+
+    auto backing = materialize(reader, MaterializationPlan(plan), device, nullptr, std::move(pool));
+    // upload_seconds is the drain sentinel: a placement that stages copy ranges is read back only
+    // after its rank's staging pass synchronizes the transfer stream, which is what makes the tail
+    // read below deterministic. If this placement ever took the no-staging path, the tail read would
+    // be unordered against the fill.
+    require(backing.weight_pool() != nullptr &&
+                backing.stats().device_capacity_by_rank ==
+                    std::vector<std::uint64_t>{plan.device_capacity(0)} &&
+                backing.stats().h2d_bytes == geometry.bytes &&
+                backing.stats().upload_seconds > 0.0,
+            "the dirtied pool arena was not the arena the upload used, or the upload never drained");
+    const std::byte* const object = backing.device_parent(q8).data;
+    require(object == tail - geometry.bytes, "the device parent did not address the dirtied arena");
+
+    // The body proves the arena was not simply wiped: the uploaded payload is still there.
+    std::vector<std::byte> body(geometry.bytes);
+    CUDA_CHECK(cudaMemcpy(body.data(), object, body.size(), cudaMemcpyDeviceToHost));
+    require(std::equal(body.begin(), body.end(), fixture.payload.begin() + kAt),
+            "the pool-backed upload did not write the stored payload bytes");
+
+    std::vector<std::byte> after(kTail);
+    CUDA_CHECK(cudaMemcpy(after.data(), object + geometry.bytes, after.size(), cudaMemcpyDeviceToHost));
+    require(std::all_of(after.begin(), after.end(),
+                        [](std::byte value) { return value == std::byte{0}; }),
+            "the device tail still held the pre-materialization dirt: the tail fill did not land");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -899,6 +999,7 @@ int main(int argc, char** argv) {
         transcoded_upload_is_permuted_after_it_lands(device);
         pipeline_rank_placement();
         tail_only_rank_takes_the_unstaged_path(device);
+        dirty_pool_arena_tail_is_zeroed_by_the_fill(device);
 #if defined(NINFER_TEST_LINK_WRAP)
         ninfer::test::materialization_cuda_errors(device);
 #else
