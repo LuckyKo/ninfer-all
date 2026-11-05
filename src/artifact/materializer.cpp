@@ -441,6 +441,10 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
     std::vector<std::vector<CopyRange>> ranges_by_rank(rank_count);
     std::vector<const DevicePlacement*> transcoded;
     std::vector<const DevicePlacement*> rebased;
+    // Ranks that hold arena writes outside the staged ranges below: the tail fills and the
+    // selected-piece zero-fills. Those streams are drained by the staging pass, so a rank that
+    // runs no staging pass needs its own drain.
+    std::vector<bool> unstaged_writes(rank_count, false);
     // Bytes of selected pieces that no run fills: the alignment between a small piece's planes,
     // zeroed instead of uploaded.
     std::uint64_t zeroed = 0;
@@ -451,7 +455,11 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
         std::byte* const destination = bases[placement.rank] + placement.offset;
         if (placement.tail != 0) {
             const ScopedRank bound(device, placement.rank);
-            check_cuda(ninfer::fill_and_wait(destination + placement.bytes, 0, placement.tail),
+            // Every write to a rank arena goes on that rank's transfer stream: a plain cudaMemset
+            // joins the legacy stream, which is unordered with a non-blocking stream.
+            unstaged_writes[placement.rank] = true;
+            check_cuda(cudaMemsetAsync(destination + placement.bytes, 0, placement.tail,
+                                       device.transfer_stream_for_rank(placement.rank)),
                        "zero a device tail");
         }
         if (placement.transcode) {
@@ -472,10 +480,10 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
             if (covered < placement.bytes) {
                 const ScopedRank bound(device, placement.rank);
                 // The fill goes on the rank's transfer stream, the stream every copy of this piece
-                // is issued on: a non-blocking stream is unordered with the legacy stream a plain
-                // cudaMemset uses, so a legacy-stream fill can land after the copies and wipe the
-                // piece. A piece with gaps always has runs, so the rank's staging pass below always
-                // drains this stream before the arena is read.
+                // is issued on: a plain cudaMemset joins the legacy stream, which is unordered with
+                // a non-blocking stream, and a legacy fill can land after the copies and wipe the
+                // piece. Recorded so a rank with no staged ranges still gets drained.
+                unstaged_writes[placement.rank] = true;
                 check_cuda(cudaMemsetAsync(destination, 0, placement.bytes,
                                            device.transfer_stream_for_rank(placement.rank)),
                            "zero a selected piece");
@@ -511,9 +519,13 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
         transcode_row_split(*placement->transcode,
                             reader.directory().tensor(placement->object).shape, source, encoded);
         const ScopedRank bound(device, placement->rank);
-        check_cuda(ninfer::copy_and_wait(bases[placement->rank] + placement->offset, encoded.data(),
-                                         encoded.size(), cudaMemcpyHostToDevice),
+        const cudaStream_t transfer_stream = device.transfer_stream_for_rank(placement->rank);
+        // The rank's transfer stream, like every other write to this arena. Awaited here because
+        // `encoded` is a local buffer that cannot outlive the iteration.
+        check_cuda(cudaMemcpyAsync(bases[placement->rank] + placement->offset, encoded.data(),
+                                   encoded.size(), cudaMemcpyHostToDevice, transfer_stream),
                    "upload transcoded weight bytes");
+        check_cuda(cudaStreamSynchronize(transfer_stream), "settle a transcoded weight upload");
         transcoded_bytes = checked_add(transcoded_bytes, encoded.size(), "transcoded bytes");
         phase.progress(done + transcoded_bytes, done + total);
     }
@@ -533,9 +545,12 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
             std::memcpy(bytes.data() + at, &value, sizeof(value));
         }
         const ScopedRank bound(device, placement->rank);
-        check_cuda(ninfer::copy_and_wait(bases[placement->rank] + placement->offset, bytes.data(),
-                                         bytes.size(), cudaMemcpyHostToDevice),
+        const cudaStream_t transfer_stream = device.transfer_stream_for_rank(placement->rank);
+        // Same stream rule as the transcoded upload above, and same reason for the wait.
+        check_cuda(cudaMemcpyAsync(bases[placement->rank] + placement->offset, bytes.data(),
+                                   bytes.size(), cudaMemcpyHostToDevice, transfer_stream),
                    "upload rebased index bytes");
+        check_cuda(cudaStreamSynchronize(transfer_stream), "settle a rebased index upload");
         transcoded_bytes = checked_add(transcoded_bytes, bytes.size(), "rebased bytes");
     }
     totals.h2d_bytes     = transcoded_bytes;
@@ -548,7 +563,16 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
     // the original single pass, on the original stream, with the original slot pool.
     for (std::size_t rank = 0; rank < rank_count; ++rank) {
         auto& ranges = ranges_by_rank[rank];
-        if (ranges.empty()) { continue; }
+        if (ranges.empty()) {
+            // No staging pass runs for this rank, so nothing below drains the transfer stream that
+            // its tail fills and zero-fills were queued on.
+            if (unstaged_writes[rank]) {
+                const ScopedRank bound(device, rank);
+                check_cuda(cudaStreamSynchronize(device.transfer_stream_for_rank(rank)),
+                           "settle the unstaged arena writes of a rank");
+            }
+            continue;
+        }
         uploaded_any = true;
         const ScopedRank bound(device, rank);
         const cudaStream_t transfer_stream       = device.transfer_stream_for_rank(rank);
@@ -677,8 +701,11 @@ UploadTotals upload_device_objects(const Reader& reader,
     for (const auto& placement : placements) {
         if (!placement.panel) { continue; }
         const ScopedRank bound(device, placement.rank);
+        // The permute runs on the same stream that wrote the arena bytes, so it sees them in
+        // issue order; the legacy stream would not be ordered against those writes.
         permute_row_split_to_panel(placement_geometry(reader, placement),
-                                   bases[placement.rank] + placement.offset, nullptr);
+                                   bases[placement.rank] + placement.offset,
+                                   device.transfer_stream_for_rank(placement.rank));
         permuted_rank[placement.rank] = true;
     }
     for (std::size_t rank = 0; rank < permuted_rank.size(); ++rank) {
