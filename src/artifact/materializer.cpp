@@ -471,7 +471,13 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
             }
             if (covered < placement.bytes) {
                 const ScopedRank bound(device, placement.rank);
-                check_cuda(ninfer::fill_and_wait(destination, 0, placement.bytes),
+                // The fill goes on the rank's transfer stream, the stream every copy of this piece
+                // is issued on: a non-blocking stream is unordered with the legacy stream a plain
+                // cudaMemset uses, so a legacy-stream fill can land after the copies and wipe the
+                // piece. A piece with gaps always has runs, so the rank's staging pass below always
+                // drains this stream before the arena is read.
+                check_cuda(cudaMemsetAsync(destination, 0, placement.bytes,
+                                           device.transfer_stream_for_rank(placement.rank)),
                            "zero a selected piece");
                 zeroed = checked_add(zeroed, placement.bytes - covered, "zeroed bytes");
             }
