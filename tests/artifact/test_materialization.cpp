@@ -731,6 +731,72 @@ void pipeline_rank_placement() {
     }
 }
 
+// A rank whose placements are all transcoded or rebased stages no copy ranges, so the staging
+// pass never runs for it and BUG_0007's `ranges.empty()` branch is entered: it drains the
+// transfer stream that the rank's tail and zero fills were queued on. This check pins the plan
+// shape that reaches that branch and the tail's expected contents.
+// BUG_0008 result: the branch is not load-bearing today. The transcoded upload syncs the same
+// stream in place, and a freshly cudaMalloc'd arena reads as zero even with the tail fill
+// deleted, so removing the drain does not fail this check. It is branch coverage, not a guard.
+void tail_only_rank_takes_the_unstaged_path(DeviceContext& device) {
+    const std::array<int, 2> ids{0, 0};
+    DeviceContext split{std::span<const int>(ids)};
+    constexpr std::uint64_t kTail  = 256;
+    constexpr std::uint64_t offset = 4096;
+    const std::uint64_t shape[]    = {2, 130};
+    const auto stored = weight_geometry(QType::Q8_G32_FP16, QuantLayout::RowSplit, shape);
+    const auto target = weight_geometry(QType::Q4_G64_FP16, QuantLayout::RowSplit, shape);
+
+    Fixture fixture;
+    fixture.root["objects"].push_back({{"id", "q8"},
+                                       {"kind", "tensor"},
+                                       {"shape", {shape[0], shape[1]}},
+                                       {"format", "q8_g32_fp16"},
+                                       {"layout", "row_split_k128_v1"},
+                                       {"offset", offset},
+                                       {"bytes", stored.bytes}});
+    fixture.payload.resize(offset + stored.bytes);
+    for (std::uint64_t i = 0; i < stored.bytes; ++i) {
+        fixture.payload[offset + i] = std::byte((i * 37 + 11) % 251);
+    }
+    fixture.root["files"] =
+        Json::array({{{"path", nullptr}, {"payload_bytes", fixture.payload.size()}}});
+    fixture.write();
+
+    Reader reader(fixture.entry);
+    Binder binder(reader);
+    const ObjectHandle q8 = reader.find("q8");
+    binder.require_device(q8);
+    binder.device_rank(q8, 1);
+    binder.transcode_device(q8, QType::Q4_G64_FP16);
+    binder.device_tail(q8, kTail);
+    const auto plan = std::move(binder).finish();
+    require(plan.device_rank_count() == 2 && plan.device_objects.size() == 1 &&
+                plan.device_objects.front().rank == 1 &&
+                plan.device_objects.front().tail == kTail &&
+                plan.device_capacity(0) == 0 &&
+                plan.device_capacity(1) == target.bytes + kTail,
+            "the tail-bearing placement was not planned as the only placement on its rank");
+
+    auto backing = materialize(reader, MaterializationPlan(plan), split);
+    // upload_seconds is a sentinel: it stays 0 when no rank staged any ranges, which is exactly
+    // the condition that enters BUG_0007's drain branch.
+    require(backing.stats().device_capacity_by_rank ==
+                std::vector<std::uint64_t>{0, target.bytes + kTail} &&
+                backing.stats().h2d_bytes == target.bytes &&
+                backing.stats().upload_seconds == 0.0,
+            "a plan with no staged ranges did not take the unstaged-rank path");
+
+    std::vector<std::byte> tail(kTail);
+    CUDA_CHECK(cudaMemcpy(tail.data(), backing.device_parent(q8).data + target.bytes, tail.size(),
+                          cudaMemcpyDeviceToHost));
+    // Non-discriminating on its own: a fresh arena reads as zero even with the tail fill removed,
+    // so this pins the tail's expected contents rather than proving the stream was drained.
+    require(std::all_of(tail.begin(), tail.end(),
+                        [](std::byte value) { return value == std::byte{0}; }),
+            "the tail of a rank that staged no ranges was not zero before the arena was read");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -759,6 +825,7 @@ int main(int argc, char** argv) {
         selected_nvfp4(device);
         selected_panel(device);
         pipeline_rank_placement();
+        tail_only_rank_takes_the_unstaged_path(device);
 #if defined(NINFER_TEST_LINK_WRAP)
         ninfer::test::materialization_cuda_errors(device);
 #else
