@@ -1520,7 +1520,8 @@ void ProgramImpl::publish_pressure_host_releases(MaterializationTransaction::Pre
 }
 
 void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork& work,
-                                        runtime::ContextResourceClass resource) {
+                                        runtime::ContextResourceClass resource,
+                                        PressureDemoteRegistry& demote_registry) {
     const bool valid_owner =
         work.shared_owner ? (work.continuation_index < shared_prefix_capacity &&
                              shared_prefix_slots[work.continuation_index].role ==
@@ -1558,6 +1559,13 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
             const std::optional<StateImageHandle> source =
                 pressure_state_source(action, sequence, shared);
             if (!source) { throw std::logic_error("pressure State transfer has no source"); }
+            // A shared StateImage demoted by an earlier row in this transaction runs the
+            // device-to-host transfer once; this row leaves change.transfer empty so the publish
+            // skips the drop (mirrors the per-row DropHostDuplicate idempotency).
+            if (std::find(demote_registry.state_images.begin(), demote_registry.state_images.end(),
+                          *source) != demote_registry.state_images.end()) {
+                continue;
+            }
             std::optional<StateImageTransfer> transfer =
                 state_store->begin_device_to_host(*source, transfer_streams);
             if (!transfer) {
@@ -1565,6 +1573,7 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
                     "Host StateImage store has no free slot for the pressure offload");
             }
             change.transfer.emplace(std::move(*transfer));
+            demote_registry.state_images.push_back(*source);
         }
     }
 
@@ -1585,24 +1594,60 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
             change.pages.size() != action.page_count) {
             throw std::logic_error("pressure KV region changed before transfer");
         }
+        // A device-removing claim (DemoteToHost or DropDeviceDuplicate) for a page is already
+        // registered by an earlier row in this transaction. The registry only ever records
+        // device-removing kinds, so membership is a reliable "already handled" marker; cross-kind
+        // conflicts are rejected at plan time, so a second owner of the same page is the same kind.
+        const auto already_demoted = [&](const LogicalKVPageHandle page) {
+            return std::find(demote_registry.kv_pages.begin(), demote_registry.kv_pages.end(),
+                             page) != demote_registry.kv_pages.end();
+        };
         for (std::uint32_t offset = 0; offset < action.page_count; ++offset) {
             const LogicalKVPageHandle logical =
                 addresses.logical_page(address, action.begin_page + offset);
-            const bool host_resident = pages.host_resident(logical);
-            const bool valid_residency =
-                action.kind == qwen3_5::detail::PressureKVDecisionKind::DemoteToHost
-                    ? !host_resident
-                    : host_resident;
-            const bool removes_device =
-                action.kind != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate;
-            if (!pages.device_resident(logical) || pages.writer_references(logical) != 0 ||
-                pages.source_pins(logical) != 0 || !valid_residency ||
-                (removes_device && addresses.has_active_reference(logical))) {
-                throw std::logic_error("pressure KV replica changed before transfer");
+            if (!already_demoted(logical)) {
+                const bool host_resident = pages.host_resident(logical);
+                const bool valid_residency =
+                    action.kind == qwen3_5::detail::PressureKVDecisionKind::DemoteToHost
+                        ? !host_resident
+                        : host_resident;
+                const bool removes_device =
+                    action.kind != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate;
+                if (!pages.device_resident(logical) || pages.writer_references(logical) != 0 ||
+                    pages.source_pins(logical) != 0 || !valid_residency ||
+                    (removes_device && addresses.has_active_reference(logical))) {
+                    throw std::logic_error("pressure KV replica changed before transfer");
+                }
             }
             if (change.pages[offset] != logical) {
                 throw std::logic_error("pressure KV membership changed before transfer");
             }
+        }
+        // Populate demote_pages and register every claimed page for all device-removing kinds
+        // (DemoteToHost and DropDeviceDuplicate) before the per-kind early returns, so a
+        // DropDeviceDuplicate row carries the pages publish_kv must drop. DropHostDuplicate is
+        // gated OUT: it only releases host replicas, so registering it here would let a host-only
+        // claim suppress a later row's device drop and re-open the leak.
+        if (action.kind != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate) {
+            change.demote_pages.clear();
+            // Filter `sources` in parallel with `demote_pages` (source for change.pages[i] is
+            // change.sources[i]); leaving sources at full size would fail the size check below.
+            // Only DemoteToHost carries sources; DropDeviceDuplicate pages are already host-resident
+            // and have no device-to-host copy, so its bookkeeping leaves `sources` empty.
+            const bool has_sources = change.sources.size() == change.pages.size();
+            std::vector<DeviceKVPageHandle> filtered_sources;
+            filtered_sources.reserve(has_sources ? change.sources.size() : 0);
+            for (std::size_t i = 0; i < change.pages.size(); ++i) {
+                if (already_demoted(change.pages[i])) { continue; }
+                change.demote_pages.push_back(change.pages[i]);
+                if (has_sources) { filtered_sources.push_back(change.sources[i]); }
+            }
+            if (has_sources) { change.sources = std::move(filtered_sources); }
+            // Register only this row's newly handled pages so the registry stays a set of unique
+            // physical pages across every row of the transaction.
+            demote_registry.kv_pages.insert(demote_registry.kv_pages.end(),
+                                            change.demote_pages.begin(),
+                                            change.demote_pages.end());
         }
         if (action.kind == qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate) {
             if (!host_kv_extents) { throw std::logic_error("Host KV extent store is unavailable"); }
@@ -1616,10 +1661,13 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
         // copy to prepare; the disk-spill path persists the pages. The residency checks above still
         // hold (the pages are device-only).
         if (host_kv_extents == nullptr) { return; }
+        // A shared page demoted by an earlier row in this transaction is already pinned and copied;
+        // pin/copy only the not-yet-reserved pages so a shared page runs once per transaction.
+        if (change.demote_pages.empty()) { return; }
         std::optional<HostKVExtentReservation> reserved =
-            host_kv_extents->prepare(pages, change.pages);
+            host_kv_extents->prepare(pages, change.demote_pages);
         if (!reserved) { throw ninfer::ContextCacheExhausted("Host KV extent store cannot hold the pressure KV offload"); }
-        if (change.sources.size() != change.pages.size()) {
+        if (change.sources.size() != change.demote_pages.size()) {
             throw std::logic_error("pressure KV source backing was not prepared");
         }
         host_kv_extents->device_sources(*reserved, change.sources);
@@ -1660,7 +1708,8 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
                                  [](const auto& change) { return change.backup.has_value(); });
 }
 
-void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork& work) noexcept {
+void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork& work,
+                                        PressureDemoteRegistry& demote_registry) noexcept {
     try {
         if (work.option.evicts_continuation || work.completed) { std::terminate(); }
         SequenceState* sequence =
@@ -1678,7 +1727,11 @@ void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork
                 state_store->publish_transfer(std::move(*change.transfer), false);
                 change.transfer.reset();
                 work.mutation_published = true;
-            } else if (!change.host_released) {
+            } else if (!change.host_released &&
+                       !(pressure_state_demotes(action) &&
+                         std::find(demote_registry.state_images.begin(),
+                                     demote_registry.state_images.end(), *source) !=
+                         demote_registry.state_images.end())) {
                 if (pressure_state_drops_host(action)
                         ? !state_store->drop_host_replica(*source)
                         : !state_store->drop_device_replica(*source)) {
@@ -1705,8 +1758,18 @@ void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork
                     (void)host_kv_extents->publish(std::move(*change.backup));
                     change.backup.reset();
                 }
-                for (const LogicalKVPageHandle page : change.pages) {
-                    if (!pages.drop_device_replica(page)) { std::terminate(); }
+                // Drop the device replica only for kinds whose device replica is droppable:
+                // DropDeviceDuplicate (already host-resident) and DemoteToHost with a real host
+                // extent (the backup was just published above). The disk-tier DemoteToHost persists
+                // instead, so its device replica stays.
+                const bool drops_device =
+                    action.kind == qwen3_5::detail::PressureKVDecisionKind::DropDeviceDuplicate ||
+                    (action.kind == qwen3_5::detail::PressureKVDecisionKind::DemoteToHost &&
+                     host_kv_extents != nullptr);
+                if (drops_device) {
+                    for (const LogicalKVPageHandle page : change.demote_pages) {
+                        if (!pages.drop_device_replica(page)) { std::terminate(); }
+                    }
                 }
                 work.mutation_published = true;
             };
@@ -1719,7 +1782,7 @@ void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork
                        work.main_kv_changes[index]);
             if (work.option.main_kv_changes[index].kind ==
                 qwen3_5::detail::PressureKVDecisionKind::DemoteToHost) {
-                work.spill_pages += work.main_kv_changes[index].pages.size();
+                work.spill_pages += work.main_kv_changes[index].demote_pages.size();
             }
         }
         if (!work.option.backend_kv_changes.empty()) {
@@ -1729,7 +1792,7 @@ void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork
                            work.backend_kv_changes[index]);
                 if (work.option.backend_kv_changes[index].kind ==
                     qwen3_5::detail::PressureKVDecisionKind::DemoteToHost) {
-                    work.spill_pages += work.backend_kv_changes[index].pages.size();
+                    work.spill_pages += work.backend_kv_changes[index].demote_pages.size();
                 }
             }
         }
@@ -2129,7 +2192,7 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
                 if (has_copy) { start_context_transfer_timer(resource); }
                 try {
                     for_each_pending_pressure([&](MaterializationTransaction::PressureWork& work) {
-                        prepare_pressure_work(work, resource);
+                        prepare_pressure_work(work, resource, transaction.demote_registry);
                     });
                 } catch (const ninfer::ContextCacheExhausted& error) {
                     if (has_copy) { stop_context_transfer_timer(resource); }
@@ -2222,7 +2285,7 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
         for (std::size_t position = 0; position < transaction.shared_pressure.size(); ++position) {
             MaterializationTransaction::PressureWork& work = transaction.shared_pressure[position];
             if (work.completed) { continue; }
-            publish_pressure_work(work);
+            publish_pressure_work(work, transaction.demote_registry);
             collect_pressure_operations(work);
             const std::uint32_t index = transaction.shared_victim_indices[position];
             transaction.shared_pressure_results[position] = MaterializationSharedVictimResult{
@@ -2239,7 +2302,7 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
         for (std::size_t position = 0; position < transaction.pressure.size(); ++position) {
             MaterializationTransaction::PressureWork& work = transaction.pressure[position];
             if (work.completed) { continue; }
-            publish_pressure_work(work);
+            publish_pressure_work(work, transaction.demote_registry);
             collect_pressure_operations(work);
             retain_private_result(transaction.pressure_results[position],
                                   continuation_states[work.continuation_index]);

@@ -286,6 +286,7 @@ struct ContextCacheOptions {
     // derivation skips the field it guards so an explicit value wins over the derived one.
     bool host_kv_capacity_explicit        = false;
     bool host_state_slots_explicit        = false;
+    bool device_state_slots_explicit      = false;
     bool max_private_continuations_explicit = false;
 	    bool kv_capacity_explicit             = false;
     // Bounded private/shared logical catalogs and per-continuation long-anchor count. An engaged

@@ -330,7 +330,8 @@ int main() {
         // host_kv_bytes = 8 * 256 KiB = 2 MiB
         // continuations = max(4, 2*4) = 8
         // state_slots = (2+0)*8 + 7 = 23  (A=0, S=7 default)
-        // device_state_slots = C + N = 4 + 4 = 8 (checkpoints live in host tier, not device)
+        // device_state_slots = active-owner-only: max_concurrency * (1 + P_owner), P_owner = 2 + anchors
+        // = 4 * (1 + 2) = 12 (independent of N; checkpoints live in the host tier, not device)
         {
             ninfer::ContextCacheOptions cache;
             cache.checkpoint_sessions = 4;
@@ -348,9 +349,9 @@ int main() {
                               "host_state_slots wrong (expected 23)");
             failures += check(cache.max_private_continuations == 8,
                               "max_private_continuations wrong (expected 8)");
-            // New: device_state_slots = max_concurrency + sessions = 4 + 4 = 8
-            failures += check(cache.device_state_slots && *cache.device_state_slots == 8,
-                              "device_state_slots not derived (expected 8)");
+            // New: device_state_slots = active-owner-only = max_concurrency * (1 + P_owner) = 4 * 3 = 12
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 12,
+                              "device_state_slots not derived (expected 12)");
         }
         
         // Ceil rounding: M=129 is not a multiple of 64, so pages_per_session = ceil(129/64) = 3.
@@ -420,8 +421,8 @@ int main() {
                               "derived host_state_slots wrong (expected 23)");
             failures += check(cache.max_private_continuations == 8,
                               "derived max_private_continuations wrong (expected 8)");
-            failures += check(cache.device_state_slots && *cache.device_state_slots == 8,
-                              "derived device_state_slots wrong (expected 8)");
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 12,
+                              "derived device_state_slots wrong (expected 12)");
         }
 
         // Explicit override: --host-kv-mib wins for host_kv_capacity_bytes.
@@ -451,6 +452,58 @@ int main() {
                               "explicit device_state_slots was overwritten by derivation");
         }
         
+        // N-independence: device_state_slots depends only on the ACTIVE working set
+        // (max_concurrency * (1 + P_owner)), NOT on the checkpoint count N. With C=1, anchors=2,
+        // P_owner = 4, active_demand = 1 * (1 + 4) = 5 for both N=4 and N=8.
+        {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = 4;
+            cache.max_long_anchors_per_continuation = 2;
+            resolve_checkpoint_space(cache, 2048, 1,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20);
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 5,
+                              "device_state_slots must be N-independent (C=1, N=4, anchors=2 -> 5)");
+        }
+        {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = 8;
+            cache.max_long_anchors_per_continuation = 2;
+            resolve_checkpoint_space(cache, 2048, 1,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20);
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 5,
+                              "device_state_slots must be N-independent (C=1, N=8, anchors=2 -> 5)");
+        }
+        // Explicit smaller --device-state-slots wins over the derived value: the explicit flag
+        // guards the derivation (mirroring host_state_slots_explicit), so a smaller value is not
+        // silently raised to the derived active_demand (here 1 * (1+2) = 3).
+        {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = 4;
+            cache.device_state_slots  = 2;
+            cache.device_state_slots_explicit = true;
+            resolve_checkpoint_space(cache, 2048, 1,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20);
+            failures += check(cache.device_state_slots && *cache.device_state_slots == 2,
+                              "explicit smaller device_state_slots must win (expected 2)");
+        }
+        // Physical-pool invariant: the device StateImage pool is max_concurrency + device_state_slots
+        // (startup.cpp state_image_slots). With C=1 and the derived device_state_slots = 5, pool = 6.
+        {
+            ninfer::ContextCacheOptions cache;
+            cache.checkpoint_sessions = 4;
+            cache.max_long_anchors_per_continuation = 2;
+            resolve_checkpoint_space(cache, 2048, 1,
+                                     /*host_kv_group_bytes=*/1ULL << 18,
+                                     /*state_image_bytes=*/1ULL << 20);
+            const std::uint32_t physical_pool =
+                1 + (cache.device_state_slots ? *cache.device_state_slots : 0);
+            failures += check(physical_pool == 6,
+                              "physical device StateImage pool must be max_concurrency + device_state_slots (expected 6)");
+        }
+
         // mandatory_images sanity: (2 + A) * C + S
         failures += check(mandatory_images(4, 7, 0) == 15, "mandatory_images(4,7,0) != 15");
         failures += check(mandatory_images(4, 7, 2) == 23, "mandatory_images(4,7,2) != 23");

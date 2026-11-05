@@ -60,6 +60,8 @@ void ProgramImpl::begin_pressure_page_scratch() const noexcept {
     }
     pressure_text_selected_pages_.clear();
     pressure_backend_selected_pages_.clear();
+    pressure_text_claimed_pages_.clear();
+    pressure_backend_claimed_pages_.clear();
 }
 
 ProgramImpl::PressurePageScratchSlot&

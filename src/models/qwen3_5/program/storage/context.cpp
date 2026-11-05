@@ -605,9 +605,13 @@ bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak,
     const bool fits_state_slots =
         fits_u32(occupied.device.state_slots, peak.device.state_slots,
                  limits.device.state_slots);
+    const bool main_kv_grace =
+            peak.device.main_kv_pages == limits.device.main_kv_pages + 1 &&
+            occupied.device.main_kv_pages == 0;
     const bool fits_main_kv =
-        fits_u32(occupied.device.main_kv_pages, peak.device.main_kv_pages,
-                 limits.device.main_kv_pages);
+            main_kv_grace ||
+            fits_u32(occupied.device.main_kv_pages, peak.device.main_kv_pages,
+                     limits.device.main_kv_pages);
     const bool fits_backend_kv =
         fits_u32(occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
                  limits.device.backend_kv_pages);
@@ -636,6 +640,11 @@ bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak,
              limits.device.state_slots, fits_state_slots);
         line("dev_main_kv", occupied.device.main_kv_pages, peak.device.main_kv_pages,
              limits.device.main_kv_pages, fits_main_kv);
+        if (text_kv_pages) {
+            const auto& pool = text_kv_pages->physical_pool();
+            std::cerr << " [pool] allocated=" << pool.allocated_pages()
+                      << " reserved=" << pool.reserved_pages();
+        }
         line("dev_backend_kv", occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
              limits.device.backend_kv_pages, fits_backend_kv);
         line("host_state_slots", occupied.host.state_slots, peak.host.state_slots,

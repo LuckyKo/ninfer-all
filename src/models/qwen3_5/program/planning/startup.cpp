@@ -2105,11 +2105,22 @@ std::uint64_t mandatory_images(std::uint32_t private_capacity, std::uint32_t sha
 	    if (!cache.max_private_continuations_explicit) {
 	        cache.max_private_continuations = continuations;
 	    }
-		    // Active lanes + restorable checkpoints need device state slots. The hybrid default
-		    // (concurrency + 1 or 2) is a floor, not an explicit override: the checkpoint derivation
-		    // must win when it asks for more.
-		    cache.device_state_slots =
-		        std::max(cache.device_state_slots.value_or(0), max_concurrency + sessions);
+			// Device state slots are sized for the ACTIVE working set only, independent of the
+			// checkpoint count N. Total Device StateImage capacity is C + H (persistent_layout),
+			// so per lane the pool's C term plus H's (1 + P_owner) covers the peak an active
+			// owner reaches: its primary read/write pair, its retained inventory (rewrite
+			// checkpoint + A long anchors = P_owner = 2 + anchors), and the transient image a
+			// materialization reserves or splits off (the leading 1) — 4 + A images. Inactive
+			// checkpoint owners are host-resident, so the pool does not grow with N. An explicit
+			// --device-state-slots wins outright (even if smaller).
+			if (!cache.device_state_slots_explicit) {
+				const std::uint32_t per_owner =
+					2U + cache.max_long_anchors_per_continuation.value_or(0U);  // P_owner
+				const std::uint32_t active_demand =
+					max_concurrency * (1U + per_owner);
+				cache.device_state_slots =
+					std::max(cache.device_state_slots.value_or(0), active_demand);
+			}
 		// Keep the intent fields: the plan carries the effective capacity it derived, and the
 		// checkpoint-session intent is preserved so the pressure planner can protect the reserved
 		// bound sessions (and a --checkpoint-trace can report them).

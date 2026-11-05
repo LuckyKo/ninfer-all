@@ -1110,6 +1110,7 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             legacy_cache_flag                        = "--device-state-slots";
             options.context_cache.device_state_slots = static_cast<std::uint32_t>(
                 parse_nonnegative_int(require_value("--device-state-slots"), "device-state-slots"));
+            options.context_cache.device_state_slots_explicit = true;
             context_capacity_explicit = true;
             continue;
         }

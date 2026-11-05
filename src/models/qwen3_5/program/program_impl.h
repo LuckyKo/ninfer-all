@@ -1161,6 +1161,10 @@ private:
         std::uint32_t generation     = 0;
         std::uint32_t selected_index = std::numeric_limits<std::uint32_t>::max();
         std::uint64_t host_group     = 0;
+        // Kind of the pressure claim that targeted this page; same-kind re-claims are
+        // idempotent while a kind conflict (e.g. demote vs host-drop) invalidates the
+        // joint candidate.
+        PressureKVDecisionKind claim_kind = PressureKVDecisionKind::None;
         bool projected               = false;
         bool device                  = false;
         bool host                    = false;
@@ -1174,6 +1178,10 @@ private:
 
     struct PressureSelectedState {
         StateImageHandle state;
+        // Kind of the pressure claim that selected this state; same-kind re-claims are
+        // idempotent while a kind conflict (e.g. demote vs host-drop) invalidates the
+        // joint candidate.
+        PressureStateDecision kind = PressureStateDecision::None;
         bool device = false;
         bool host   = false;
     };
@@ -1183,10 +1191,19 @@ private:
     mutable std::vector<PressurePageScratchSlot> pressure_backend_page_scratch_;
     mutable std::vector<PressureSelectedPage> pressure_text_selected_pages_;
     mutable std::vector<PressureSelectedPage> pressure_backend_selected_pages_;
+    // Logical pages claimed by a demote/host-drop action in the current joint evaluation, one
+    // entry per physical page. The projection settles their device/host delta from this union
+    // rather than summing per-owner effects: a page shared by several owners is one physical
+    // replica, so summing owner-local counts would over-credit the release.
+    mutable std::vector<LogicalKVPageHandle> pressure_text_claimed_pages_;
+    mutable std::vector<LogicalKVPageHandle> pressure_backend_claimed_pages_;
     mutable std::vector<std::uint8_t> pressure_private_owner_scratch_;
     mutable std::vector<std::uint8_t> pressure_shared_owner_scratch_;
     mutable std::vector<std::vector<runtime::CheckpointRef>> pressure_private_drop_scratch_;
     mutable std::vector<PressureSelectedState> pressure_state_scratch_;
+    // Last joint-pressure claim bail reason (0 = no claim bail); [eval_pressure] trace
+    // diagnostic. Written by evaluate_pressure_target, read by the revalidate log.
+    mutable int pressure_claim_fail_reason_ = 0;
 
     void begin_pressure_page_scratch() const noexcept;
     [[nodiscard]] PressurePageScratchSlot& pressure_page_scratch(const LogicalKVPageStore& store,
@@ -1272,6 +1289,16 @@ private:
         std::chrono::steady_clock::time_point last_progress = std::chrono::steady_clock::now();
     };
 
+    // A shared logical page / StateImage can be claimed for a host demote by several owners in one
+    // transaction (the demote-idempotency fix keeps both owners' DemoteToHost / DemoteSharedToHost
+    // actions). Execution must run the device-to-host transfer once: this registry records which
+    // pages / images an earlier row already reserved, so a later row skips the pin, the D2H copy
+    // and the publish (mirrors the per-row DropHostDuplicate idempotency).
+    struct PressureDemoteRegistry {
+        std::vector<LogicalKVPageHandle> kv_pages;
+        std::vector<StateImageHandle> state_images;
+    };
+
     struct MaterializationTransaction {
         struct KVRestorePage {
             LogicalKVPageHandle logical;
@@ -1289,6 +1316,10 @@ private:
                 std::vector<LogicalKVPageHandle> pages;
                 std::vector<DeviceKVPageHandle> sources;
                 std::optional<HostKVExtentReservation> backup;
+                // Pages this row's demote actually pinned/copied (a subset of `pages` when a shared
+                // page was already demoted by an earlier row); the publish drops device replicas
+                // only for these so a shared page is dropped exactly once.
+                std::vector<LogicalKVPageHandle> demote_pages;
                 bool host_released = false;
             };
 
@@ -1336,6 +1367,7 @@ private:
         std::vector<PressureWork> shared_pressure;
         std::size_t shared_pressure_cursor = 0;
         std::size_t shared_victim_count    = 0;
+        PressureDemoteRegistry demote_registry;
         PressureTransition pressure_transition;
         std::optional<AdmissionCandidate> plan;
         std::optional<std::uint32_t> root_continuation_index;
@@ -1430,6 +1462,7 @@ private:
         bool transfer_enqueue_pending      = false;
         bool transfer_submitted            = false;
         std::uint8_t transfer_timer_mask   = 0;
+        PressureDemoteRegistry demote_registry;
         bool published                     = false;
     };
 
@@ -1603,9 +1636,11 @@ private:
     void abort_materialization_transfers(MaterializationTransaction& transaction) noexcept;
     void prepare_pressure_bookkeeping(MaterializationTransaction::PressureWork& work);
     void prepare_pressure_work(MaterializationTransaction::PressureWork& work,
-                               runtime::ContextResourceClass resource);
+                               runtime::ContextResourceClass resource,
+                               PressureDemoteRegistry& demote_registry);
     void publish_pressure_host_releases(MaterializationTransaction::PressureWork& work);
-    void publish_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
+    void publish_pressure_work(MaterializationTransaction::PressureWork& work,
+                               PressureDemoteRegistry& demote_registry) noexcept;
     void synchronize_transfer_streams() const;
     void abort_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
     void start_context_transfer_timer(runtime::ContextResourceClass resource);

@@ -1224,7 +1224,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                 });
                 if (has_copy) { start_context_transfer_timer(resource); }
                 for_each_pending_pressure(
-                    [&](auto& work) { prepare_pressure_work(work, resource); });
+                    [&](auto& work) { prepare_pressure_work(work, resource, transaction.demote_registry); });
                 if (!has_copy) { continue; }
                 stop_context_transfer_timer(resource);
                 const std::size_t resource_index = context_resource_index(resource);
@@ -1293,7 +1293,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         for (std::size_t position = 0; position < transaction.shared_pressure.size(); ++position) {
             auto& work = transaction.shared_pressure[position];
             if (!work.completed) {
-                publish_pressure_work(work);
+                publish_pressure_work(work, transaction.demote_registry);
                 collect_spill(work);
                 transaction.shared_pressure_results[position] = MaterializationSharedVictimResult{
                     .owner              = transaction.shared_pressure_results[position].owner,
@@ -1307,7 +1307,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         for (std::size_t position = 0; position < transaction.pressure.size(); ++position) {
             auto& work = transaction.pressure[position];
             if (!work.completed) {
-                publish_pressure_work(work);
+                publish_pressure_work(work, transaction.demote_registry);
                 collect_spill(work);
                 transaction.pressure_results[position] = MaterializationVictimResult{
                     .owner              = transaction.pressure_results[position].owner,

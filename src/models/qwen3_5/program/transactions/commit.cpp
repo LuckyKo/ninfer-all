@@ -5,6 +5,7 @@
 #include "models/qwen3_5/program/planning/rebuild_work.h"
 #include "core/device_launch.h"
 #include "ninfer/ops/sampling.h"
+#include "runtime/engine/diagnostics.h"
 
 #include <algorithm>
 #include <array>
@@ -775,9 +776,110 @@ bool ProgramImpl::publish_active_continuation(SequenceState& state, RequestContr
         populate_continuation_summary(state, summary);
         summary.active_references = 0;
     } catch (...) { return false; }
+    // Eager settlement demote: move the session's State and KV to Host so the next active
+    // session finds a clear Device pool and its restore passes physical_peak_fits without a
+    // pressure plan. Settlement has no transaction, so each address space runs one synchronous
+    // prepare/copy/publish; any failure declines the demote and the session stays
+    // device-resident (the pressure protocol keeps its usual job).
+    try {
+        const auto demote_state = [this](StateImageHandle image) {
+            if (!state_store->valid(image)) { return; }
+            const StateReplicaResidency residency = state_store->residency(image);
+            if (residency == StateReplicaResidency::Both) {
+                (void)state_store->drop_device_replica(image);
+                return;
+            }
+            if (residency != StateReplicaResidency::DeviceOnly) { return; }
+            std::optional<StateImageTransfer> transfer =
+                state_store->begin_device_to_host(image, transfer_streams);
+            if (transfer) {
+                synchronize_transfer_streams();
+                state_store->publish_transfer(std::move(*transfer), false);
+            }
+        };
+        demote_state(state.state.read);
+        if (state.state.write != state.state.read) { demote_state(state.state.write); }
+        if (state.rewrite_state) { demote_state(*state.rewrite_state); }
+        if (state.reserved_state) { demote_state(*state.reserved_state); }
+        for (const auto& anchor : state.long_anchors) { demote_state(anchor.state); }
+    } catch (...) {
+        // Decline the demote; the session stays device-resident.
+    }
     release_active_shared_references(state);
     release_sequence_growth_entitlement(state);
     unbind_sequence_kv(state);
+    // [settle_pool] / [settle_demote] instrumentation: gated by --checkpoint-trace (off by
+    // default) so clean runs stay quiet; it shows whether the demote actually freed Device state
+    // and KV pages.
+    if (ninfer::runtime::checkpoint_trace_enabled) {
+        fprintf(stderr, "[settle_pool] after_unbind: allocated=%u reserved=%u\n",
+                text_kv_pages->physical_pool().allocated_pages(),
+                text_kv_pages->physical_pool().reserved_pages());
+    }
+    // The KV demote runs after unbind: deactivation clears the address space's writer and
+    // active references, the preconditions for pinning sources and dropping Device replicas.
+    // Shared pages (still referenced by other sessions) keep active references and are skipped.
+    try {
+        const auto demote_kv = [this](KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
+                                      KVAddressSpaceHandle address) {
+            if (!address.valid()) { return; }
+            const std::uint32_t mapped = addresses.mapped_pages(address);
+            std::vector<LogicalKVPageHandle> both_resident;
+            std::vector<LogicalKVPageHandle> device_only;
+            both_resident.reserve(mapped);
+            device_only.reserve(mapped);
+            for (std::uint32_t offset = 0; offset < mapped; ++offset) {
+                const LogicalKVPageHandle logical = addresses.logical_page(address, offset);
+                if (!pages.device_resident(logical) ||
+                    pages.active_address_references(logical) > 0) { continue; }
+                if (pages.host_resident(logical)) {
+                    both_resident.push_back(logical);
+                } else {
+                    device_only.push_back(logical);
+                }
+            }
+            std::uint32_t dropped_both = 0;
+            for (const LogicalKVPageHandle page : both_resident) {
+                if (pages.drop_device_replica(page)) { ++dropped_both; }
+            }
+            std::uint32_t dropped_dev = 0;
+            if (!device_only.empty() && host_kv_extents) {
+                std::optional<HostKVExtentReservation> reserved =
+                    host_kv_extents->prepare(pages, device_only);
+                if (reserved) {
+                    std::vector<DeviceKVPageHandle> sources(device_only.size());
+                    host_kv_extents->device_sources(*reserved, sources);
+                    pages.physical_pool().copy_to_host(
+                        sources, host_kv_extents->writable_view(*reserved), transfer_streams);
+                    synchronize_transfer_streams();
+                    (void)host_kv_extents->publish(std::move(*reserved));
+                    for (const LogicalKVPageHandle page : device_only) {
+                        if (pages.drop_device_replica(page)) { ++dropped_dev; }
+                    }
+                }
+            }
+            if (ninfer::runtime::checkpoint_trace_enabled) {
+                fprintf(stderr, "[settle_demote] mapped=%u both=%u(dev_dropped=%u) dev_only=%u(dropped=%u)\n",
+                        mapped, (unsigned)both_resident.size(), dropped_both,
+                        (unsigned)device_only.size(), dropped_dev);
+            }
+        };
+        if (state.kv) {
+            demote_kv(*text_kv_addresses, *text_kv_pages, state.kv->text);
+            if (state.kv->backend) {
+                demote_kv(*backend_kv_addresses, *backend_kv_pages, *state.kv->backend);
+            }
+        }
+        if (ninfer::runtime::checkpoint_trace_enabled) {
+            fprintf(stderr, "[settle_pool] after_demote: allocated=%u reserved=%u\n",
+                    text_kv_pages->physical_pool().allocated_pages(),
+                    text_kv_pages->physical_pool().reserved_pages());
+            fprintf(stderr, "[settle_state] pool: occ=%u cap=%u\n",
+                    state_store->device_occupied(), state_store->device_capacity());
+        }
+    } catch (...) {
+        // Decline the demote; the session stays device-resident.
+    }
     request.active_resources                    = {};
     request.optional_resources                  = {};
     // A published lane is free: any staged prefill bookkeeping belongs to the
