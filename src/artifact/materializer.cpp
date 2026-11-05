@@ -537,9 +537,13 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
         transcode_row_split(*placement->transcode,
                             reader.directory().tensor(placement->object).shape, source, encoded);
         const ScopedRank bound(device, placement->rank);
-        check_cuda(ninfer::copy_and_wait(bases[placement->rank] + placement->offset, encoded.data(),
-                                         encoded.size(), cudaMemcpyHostToDevice),
+        const cudaStream_t transfer_stream = device.transfer_stream_for_rank(placement->rank);
+        // The rank's transfer stream, like every other write to this arena. Awaited here because
+        // `encoded` is a local buffer that cannot outlive the iteration.
+        check_cuda(cudaMemcpyAsync(bases[placement->rank] + placement->offset, encoded.data(),
+                                   encoded.size(), cudaMemcpyHostToDevice, transfer_stream),
                    "upload transcoded weight bytes");
+        check_cuda(cudaStreamSynchronize(transfer_stream), "settle a transcoded weight upload");
         transcoded_bytes = checked_add(transcoded_bytes, encoded.size(), "transcoded bytes");
         phase.progress(done + transcoded_bytes, done + total);
     }
@@ -559,9 +563,12 @@ UploadTotals upload_device_bytes(const Reader& reader, std::span<const DevicePla
             std::memcpy(bytes.data() + at, &value, sizeof(value));
         }
         const ScopedRank bound(device, placement->rank);
-        check_cuda(ninfer::copy_and_wait(bases[placement->rank] + placement->offset, bytes.data(),
-                                         bytes.size(), cudaMemcpyHostToDevice),
+        const cudaStream_t transfer_stream = device.transfer_stream_for_rank(placement->rank);
+        // Same stream rule as the transcoded upload above, and same reason for the wait.
+        check_cuda(cudaMemcpyAsync(bases[placement->rank] + placement->offset, bytes.data(),
+                                   bytes.size(), cudaMemcpyHostToDevice, transfer_stream),
                    "upload rebased index bytes");
+        check_cuda(cudaStreamSynchronize(transfer_stream), "settle a rebased index upload");
         transcoded_bytes = checked_add(transcoded_bytes, bytes.size(), "rebased bytes");
     }
     totals.h2d_bytes     = transcoded_bytes;
@@ -735,8 +742,11 @@ UploadTotals upload_device_objects(const Reader& reader,
     for (const auto& placement : placements) {
         if (!placement.panel) { continue; }
         const ScopedRank bound(device, placement.rank);
+        // The permute runs on the same stream that wrote the arena bytes, so it sees them in
+        // issue order; the legacy stream would not be ordered against those writes.
         permute_row_split_to_panel(placement_geometry(reader, placement),
-                                   bases[placement.rank] + placement.offset, nullptr);
+                                   bases[placement.rank] + placement.offset,
+                                   device.transfer_stream_for_rank(placement.rank));
         permuted_rank[placement.rank] = true;
     }
     for (std::size_t rank = 0; rank < permuted_rank.size(); ++rank) {
