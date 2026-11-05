@@ -679,7 +679,10 @@ std::vector<std::uint64_t> ExpertCache::lend(std::span<const Loan> loans) {
                                       std::vector<const std::vector<std::uint64_t>*>(members.size(), nullptr),
                                       members.size());
         RankBinding bind(device_, loan.rank);
-        CUDA_CHECK(ninfer::fill_and_wait(loan.base, 0, loan.bytes));
+        CUDA_CHECK(cudaMemset(loan.base, 0, loan.bytes));
+        // The layers this buffer feeds write on different streams (banks.stream and side_[rank]),
+        // so no single stream can order the fill: await the legacy stream's DMA here.
+        CUDA_CHECK(cudaStreamSynchronize(nullptr));
         auto* at = static_cast<std::byte*>(loan.base);
         for (std::size_t i = 0; i < members.size(); ++i) {
             if (more[i] == 0) { continue; }

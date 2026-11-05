@@ -3560,7 +3560,12 @@ struct Executor::Impl {
             pool.buffers.resize(wanted == 2 && 2 * bytes <= free_bytes / 2 ? 2 : 1);
             for (auto& buffer : pool.buffers) {
                 buffer.storage = DeviceBuffer(bytes);
-                CUDA_CHECK(ninfer::fill_and_wait(buffer.storage.p, 0, buffer.storage.bytes));
+                // This buffer is written by two different streams: the prefetch path stages it on the
+                // rank's transfer stream and the direct path stages it on the rank's compute stream.
+                // No single stream can order the fill against both, so the legacy fill is issued here
+                // and its DMA awaited before anything else can touch the buffer.
+                CUDA_CHECK(cudaMemset(buffer.storage.p, 0, buffer.storage.bytes));
+                CUDA_CHECK(cudaStreamSynchronize(nullptr));
                 buffer.tables = DeviceBuffer(3 * experts * sizeof(void*));
                 memory.ranks[r].workspace_bytes += buffer.storage.bytes + buffer.tables.bytes;
             }

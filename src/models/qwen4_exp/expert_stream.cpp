@@ -317,7 +317,11 @@ struct ExpertStream::Impl {
             // Zeroed, so each slot's tail stays zero: copies write the matrices only.
             RankBinding bind(device, rank);
             pool.storage = DeviceBuffer(pool.slots.size() * pool.slot_bytes);
-            CUDA_CHECK(ninfer::fill_and_wait(pool.storage.p, 0, pool.storage.bytes));
+            // Every copy into this pool is later queued on the rank's stream, so the zero-fill rides
+            // it too; a stream-less fill lands on the legacy stream, which is unordered against the
+            // non-blocking rank stream and could wipe a slot's tail after the copy wrote it.
+            CUDA_CHECK(cudaMemsetAsync(pool.storage.p, 0, pool.storage.bytes,
+                                       device.rank(rank).stream));
         }
         stats.slots += static_cast<std::uint32_t>(pool.slots.size());
         for (const std::size_t i : members) { layers[i].pool = pools.size(); }
