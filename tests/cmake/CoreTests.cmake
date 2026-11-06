@@ -37,6 +37,12 @@ ninfer_add_test(ninfer_device_buffer_visibility_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_device_buffer_visibility.cu"
   LIBRARIES ninfer_core)
 
+# Measures whether a legacy-stream cudaMemset races a non-blocking-stream kernel at the real
+# token_counts size; the memset counterpart of the test above, with a same-stream control arm.
+ninfer_add_test(ninfer_legacy_memset_visibility_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_legacy_memset_visibility.cu"
+  LIBRARIES ninfer_core)
+
 ninfer_add_test(ninfer_expert_tier_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_expert_tier.cpp"
   LIBRARIES ninfer_core)
@@ -64,6 +70,7 @@ ninfer_add_test(ninfer_suspend_memory_test
 set_tests_properties(
   ninfer_arena_ranks_test
   ninfer_device_buffer_visibility_test
+  ninfer_legacy_memset_visibility_test
   ninfer_suspend_memory_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
