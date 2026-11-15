@@ -2332,6 +2332,7 @@ make_sequence_planner_impl(const execution::Parameters& parameters, DeviceContex
         if (curve.state_slots > fewest) {
             SequencePlanningInputs fewer           = inputs;
             fewer.context_cache.device_state_slots = slots - 1U;
+            fewer.context_cache.device_state_slots_explicit = true;
             if (hybrid) { fewer.context_cache.hybrid.device_snapshot_slots = slots - 1U; }
             const auto smaller = build_sequence_candidate(fewer, minimum_pages);
             const auto& larger = *planner->minimum;
