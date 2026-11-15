@@ -44,12 +44,12 @@ set_target_properties(ninfer-w4-row-scale-error PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
 
 # Emits a direct_kv graft container (container.bin + container.json) matching a model's
-# geometry, for the slot-drain-insufficient test scenario. Compiles digest.cpp directly
-# (self-contained SHA256) and links the model-loading library for parse_config.
+# geometry, for the slot-drain-insufficient test scenario. digest.cpp is now owned by
+# ninfer_model_runtime, so link that library (it also provides parse_config) rather than
+# recompiling digest.cpp here, which would violate the one-owner-per-source-unit rule.
 add_executable(ninfer-make-graft-fixture
-  make_graft_fixture.cpp
-  ${CMAKE_SOURCE_DIR}/src/models/qwen3_5/frontend/digest.cpp)
-target_link_libraries(ninfer-make-graft-fixture PRIVATE ninfer_model_loading)
+  make_graft_fixture.cpp)
+target_link_libraries(ninfer-make-graft-fixture PRIVATE ninfer_model_runtime)
 ninfer_internal_includes(ninfer-make-graft-fixture)
 set_target_properties(ninfer-make-graft-fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
