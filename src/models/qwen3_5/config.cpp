@@ -111,8 +111,8 @@ TextConfig text(const Json& value, bool mtp) {
     require_members(
         value,
         {"architectures", "model_type", "hidden_size", "vocab_size", "num_hidden_layers",
-         "max_position_embeddings", "tie_word_embeddings", "rms_norm_eps", "layer_types"},
-        {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
+         "max_position_embeddings", "rms_norm_eps", "layer_types"},
+        {"tie_word_embeddings", "num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
          "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
          "linear_value_head_dim", "linear_conv_kernel_dim", "intermediate_size", "num_experts",
          "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size"},
@@ -125,10 +125,14 @@ TextConfig text(const Json& value, bool mtp) {
     out.num_hidden_layers       = dimension(value, "num_hidden_layers");
     out.max_position_embeddings = dimension(value, "max_position_embeddings");
     out.rms_norm_eps            = positive_float(value, "rms_norm_eps");
-    if (!value.at("tie_word_embeddings").is_boolean()) {
-        throw ArtifactError("tie_word_embeddings must be boolean");
+    // tie_word_embeddings is optional: HF omits it when the default (false) applies,
+    // which is the common case. TextConfig::tie_word_embeddings already defaults to false.
+    if (value.contains("tie_word_embeddings")) {
+        if (!value.at("tie_word_embeddings").is_boolean()) {
+            throw ArtifactError("tie_word_embeddings must be boolean");
+        }
+        out.tie_word_embeddings = value.at("tie_word_embeddings").get<bool>();
     }
-    out.tie_word_embeddings = value.at("tie_word_embeddings").get<bool>();
     const auto& layers      = value.at("layer_types");
     if (!layers.is_array() || layers.size() != out.num_hidden_layers) {
         throw ArtifactError("layer_types must cover every text block");
