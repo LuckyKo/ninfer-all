@@ -59,21 +59,23 @@ int main() {
                   explicit_capacity.runtime_reservation_bytes == 1128,
               "explicit KV capacity did not use page-aligned token semantics");
 
-    // Pages an injected graft holds for good come on top of the request: an explicit capacity still
-    // leaves the asked-for tokens free, and the range moves up by the same amount.
+    // A graft's resident pages live inside the pool, not on top of it: the explicit token budget
+    // sizes the whole pool and the graft occupies part of it, leaving no room beyond what the pool
+    // affords. The curve's page range is therefore the pool's range unchanged; the graft only marks
+    // how much of that pool is already spoken for, so page resolution is unaffected.
     ninfer::runtime::SequenceCapacityCurve resident = curve;
-    resident.minimum_main_page_groups += 3;
-    resident.maximum_main_page_groups += 3;
     resident.resident_main_pages = 3;
     const auto with_resident = ninfer::runtime::resolve_kv_capacity(
         ninfer::KvCapacityPolicy::explicit_capacity(129), resident, 2000);
-    failures += check(with_resident.main_page_groups == 3 + 3 &&
-                          with_resident.resolved_tokens == (3 + 3) * 64,
-                      "explicit KV capacity did not add the resident graft pages");
+    failures += check(with_resident.main_page_groups == 3 &&
+                          with_resident.resolved_tokens == 3 * 64 &&
+                          with_resident.runtime_reservation_bytes == 1128,
+                      "explicit KV capacity did not size the whole pool under graft-in-pool");
+    // Automatic capacity sizes the same pool: a resident graft inside it does not enlarge it either.
     const auto resident_auto = ninfer::runtime::resolve_kv_capacity(
         ninfer::KvCapacityPolicy::automatic(50), resident, 10000);
-    failures += check(resident_auto.main_page_groups == 6 + 3,
-                      "automatic KV capacity did not include the resident graft pages");
+    failures += check(resident_auto.main_page_groups == 6,
+                      "automatic KV capacity grew the pool to fit the resident graft");
 
     bool insufficient_rejected = false;
     try {
@@ -211,10 +213,13 @@ int main() {
                                                           split, 0, 2000, tight_free);
     failures += check(least[0] == 2000 - 1000 && least[1] == 1000 - 500,
                       "the spare at no automatic pages was not the smallest reservation's");
+    // The spare prices the pool a graft fills: the automatic pages plus the resident graft pages,
+    // clamped to the curve's page range, so the graft eats into the headroom instead of enlarging
+    // the pool (4 asked + 3 resident = 7, capped at the curve's 6 pages).
     const auto resident_spare = ninfer::runtime::kv_capacity_spare(
         ninfer::KvCapacityPolicy::automatic(0), resident, 4, 2000);
-    failures += check(resident_spare.size() == 1 && resident_spare[0] == 2000 - (1000 + 2 * 128),
-                      "automatic spare did not add the resident graft pages");
+    failures += check(resident_spare.size() == 1 && resident_spare[0] == 2000 - (1000 + 4 * 128),
+                      "automatic spare did not price the resident graft inside the pool");
 
     // Default device state slots yield to the capacity asked for: the fewest slots that make it
     // fit, never below the cache's floor. Units are MiB so the hint's per-slot size reads exactly.
@@ -300,9 +305,14 @@ int main() {
                           automatic_yield.main_page_groups == 3 &&
                           automatic_yield.runtime_reservation_bytes == 950 * M,
                       "automatic capacity did not yield slots to fit its minimum");
+    // Below the slot floor's minimum reservation (1000 - 2 * 100 = 800 MiB) there is nothing left to
+    // yield: even with the headroom clamped to zero, 799 MiB is under the 800 MiB floor, so the minimum
+    // reservation does not fit and automatic capacity refuses and names its knobs. At exactly the 800
+    // MiB floor the minimum reservation fits with the headroom clamped to zero and the engine starts
+    // (the ba6d2d60 clamp), hence the 1 MiB shortfall that must force the refusal.
     const std::string automatic_short = failure_text([&] {
         (void)ninfer::runtime::resolve_kv_capacity(ninfer::KvCapacityPolicy::automatic(50 * M),
-                                                   slotted, 800 * M);
+                                                   slotted, 799 * M);
     });
     failures += check(contains(automatic_short, "--kv-headroom-mib") &&
                           contains(automatic_short, "already lowered from 3 to 1"),
