@@ -997,7 +997,10 @@ struct Inkling2Core::Impl {
         }
         CUDA_CHECK(ninfer::wait_for_stream(stream));
         // Each request clears its own row of the counts; the scratch increment leaves no trace.
-        CUDA_CHECK(ninfer::fill_and_wait(token_counts.p, 0, token_counts.bytes));
+        // The fill rides the head stream, the stream every later read and write of these bytes is
+        // queued on: a stream-less fill lands on the legacy stream, which is unordered against the
+        // non-blocking head stream and can wipe a request's counts after it wrote them.
+        CUDA_CHECK(cudaMemsetAsync(token_counts.p, 0, token_counts.bytes, stream));
     }
 
     // A decoding request that accepts no token for this long fails with an explicit error rather
