@@ -186,17 +186,19 @@ ConstructedInkling2 construct_inkling2(const EngineOptions& options, DeviceConte
         throw std::invalid_argument("Inkling 2 runs on one device, or divides its routed experts over "
                                     "several with --tensor-parallel");
     }
-    // BUG_0375: with the routed experts resident in pinned host memory, the host expert
+    // BUG_0376: with the routed experts resident in pinned host memory, the host expert
     // delivery service (src/core/expert_delivery.cu) cannot keep pace with DSpark's dense
     // per-round expert traffic on a single device: the GPU stream stalls on the GPU<->host
     // handshake and the device watchdog ends the process after 120 s (src/core/device_wait.cu).
-    // The --tensor-parallel path keeps the experts on the devices (model.cpp:207-210 forces
-    // --expert-residency device for it), so it never reaches this path and stays unchanged.
+    // Fail fast: refuse the combination up front and name the working alternatives, instead
+    // of silently dropping speculative decoding. The --tensor-parallel path keeps the experts
+    // on the devices (model.cpp:209-211 forces --expert-residency device for it), so it never
+    // reaches this path and stays unchanged.
     if (dspark && options.expert_residency == ExpertResidency::Host && !options.tensor_parallel) {
-        publish_diagnostic(options.diagnostic_observer, DiagnosticLevel::Warning,
-                           "Inkling 2: --expert-residency host + --spec dspark is unsupported on a "
-                           "single device; falling back to no speculative decoding");
-        dspark = false;
+        throw std::invalid_argument(
+            "Inkling 2: --expert-residency host + --spec dspark deadlocks on a single device "
+            "(the GPU<->host expert handshake stalls the stream; the device watchdog ends the "
+            "process). Use --tensor-parallel across two or more GPUs, or --expert-residency device");
     }
     StartupPhaseScope inspect(options.startup_observer, StartupPhase::ArtifactInspect);
     const artifact::Reader reader(options.artifact_path);
