@@ -382,6 +382,10 @@ struct ExpertDelivery::Impl {
     Storage products, cpu_flag;
     std::vector<std::byte> cpu_bytes;
     cudaEvent_t copies_begun = nullptr, copies_done = nullptr; // a call's copies, timed
+    // BUG_0376 Option 3 (WIP, unverified): the copies are recorded onto this event so the consumer
+    // (ExpertDelivery::await) waits on them via cudaStreamWaitEvent, instead of the service thread
+    // blocking on wait_for_stream(copies) before posting prepared() (which froze the answered[0] heartbeat).
+    cudaEvent_t copies_gated = nullptr;
     // The CPU workers spin (spinning) until cpu_until, 500 ms after the last call whose misses
     // they computed; a call with none (every expert cached, a wide call, no CPU share) keeps
     // them asleep, and a call that has some wakes them.
@@ -806,10 +810,11 @@ struct ExpertDelivery::Impl {
             CUDA_CHECK(cudaEventCreateWithFlags(&round_staged, cudaEventDisableTiming));
             CUDA_CHECK(cudaEventCreate(&copies_begun));
             CUDA_CHECK(cudaEventCreate(&copies_done));
+            CUDA_CHECK(cudaEventCreateWithFlags(&copies_gated, cudaEventDisableTiming));
             service = std::thread([this] { run(); });
         } catch (...) {
             for (auto event : copied) { if (event) { cudaEventDestroy(event); } }
-            for (auto event : {round_staged, copies_begun, copies_done}) {
+            for (auto event : {round_staged, copies_begun, copies_done, copies_gated}) {
                 if (event) { cudaEventDestroy(event); }
             }
             cudaStreamDestroy(copies);
@@ -837,7 +842,7 @@ struct ExpertDelivery::Impl {
             }
         }
         for (auto event : spare_events) { cudaEventDestroy(event); }
-        for (auto event : {round_staged, copies_begun, copies_done}) { cudaEventDestroy(event); }
+        for (auto event : {round_staged, copies_begun, copies_done, copies_gated}) { cudaEventDestroy(event); }
         cudaStreamDestroy(copies);
         cudaStreamDestroy(rounds);
     }
@@ -1906,13 +1911,23 @@ struct ExpertDelivery::Impl {
         step("serving, copies by kernel: launching the call's copy kernel",
              "serving, copies by the copy engine: launching the call's copies");
         launch(copies);
-        step("serving, copies by kernel: waiting for the call's copies",
-             "serving, copies by the copy engine: waiting for the call's copies");
-        finish(copies);
+        // BUG_0376 Option 3 (WIP, unverified): do not hard-block the service thread on
+        // wait_for_stream(copies) (the old finish(copies)). On a WDDM-serialized copy queue that
+        // sync can wait behind the engine's replayed work that is itself waiting for prepared(), so
+        // neither advances and the answered[0] watchdog heartbeat freezes. Instead record the
+        // copies onto an event so the consumer (ExpertDelivery::await) gates on them via
+        // cudaStreamWaitEvent, and let prepared() post promptly.
+        CUDA_CHECK(cudaEventRecord(copies_gated, copies));
+        if (auto* queue = queue_of(copies)) { queue->restart_if_idle(); }
         if (timed) {
             float milliseconds = 0;
-            CUDA_CHECK(cudaEventElapsedTime(&milliseconds, copies_begun, copies_done));
-            split.copied(double(delta.copied_bytes - copied_before) / 1e6, 1e3 * double(milliseconds));
+            // The timing events finish with the copies; only read them once they have landed, so
+            // the decoupled path never calls cudaEventElapsedTime on incomplete events.
+            if (cudaEventQuery(copies_done) == cudaSuccess &&
+                cudaEventQuery(copies_begun) == cudaSuccess) {
+                CUDA_CHECK(cudaEventElapsedTime(&milliseconds, copies_begun, copies_done));
+                split.copied(double(delta.copied_bytes - copied_before) / 1e6, 1e3 * double(milliseconds));
+            }
         }
         delta.service_seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - started).count();
@@ -2262,6 +2277,12 @@ ExpertDelivery::Call ExpertDelivery::begin(std::size_t index, const std::int32_t
 void ExpertDelivery::await(cudaStream_t stream) {
     impl_->handshake->wait_prepared(stream);
     impl_->check();
+    // BUG_0376 Option 3 (WIP, unverified): the service thread no longer blocks on wait_for_stream
+    // before posting prepared() (it records the copies onto copies_gated instead), so gate this
+    // consumer stream on that event before the caller launches its reads of the copied tiles.
+    if (impl_->copies_gated) {
+        CUDA_CHECK(cudaStreamWaitEvent(stream, impl_->copies_gated, 0));
+    }
 }
 const void* const* ExpertDelivery::tables(std::size_t layer) const {
     return static_cast<const void* const*>(impl_->layers.at(layer).tables.p);

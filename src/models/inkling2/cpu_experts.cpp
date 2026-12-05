@@ -29,7 +29,10 @@ constexpr int kRowQuantum = 16;
 
 template <class Job>
 void run(CpuSpinPool* pool, std::size_t count, Job&& job) {
-    if (pool) { return pool->run(count, job); }
+    // BUG_0376 Option 3 (WIP, unverified): pin=false — the host-delivery service thread that calls
+    // this must not pin itself to the pool's first core (the core the GPU-driving engine thread
+    // runs on); leave it where it is scheduled.
+    if (pool) { return pool->run(count, job, [] {}, false); }
     for (std::size_t i = 0; i < count; ++i) { job(i); }
 }
 
