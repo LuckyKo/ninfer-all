@@ -195,6 +195,25 @@ void test_host_roundtrip(bool dflash, ninfer::DeviceContext& device, bool dflash
     expect_slot(pool, 1, dflash ? 0x19 : 0x25,
                 dflash ? "DFlash Host roundtrip" : "common Host roundtrip");
 
+    // save -> load -> save (BUG_0629): re-save the device slot that a load just populated. This is
+    // the exact device->host path that faults on a load-consumed engine; with the engine-side
+    // hardening a sticky/driver error surfaces here as a throw rather than an abort, and the
+    // re-saved image must reload byte-identically.
+    q36::HostStatePool host2(planned.layout.host, 1);
+    const auto handle2 = host2.allocate();
+    expect(handle2.has_value(), "HostStatePool allocates a second slot for save-load-save");
+    pool.copy_to_host(1, host2.writable_view(*handle2), device.stream);
+    device.synchronize();
+    // host2's bytes are validated by the reload below (copy_from_host(host2) -> expect_slot(0)), so
+    // no separate check here: a D2H read does not alter device slot 1, so asserting slot 1 again
+    // would be vacuous. A sticky/driver error on this copy surfaces here as a throw, not an abort.
+    pool.zero_slot(0, device.stream);
+    pool.copy_from_host(host2.view(*handle2), 0, device.stream);
+    device.synchronize();
+    expect_slot(pool, 0, dflash ? 0x19 : 0x25,
+                dflash ? "DFlash save-load-save re-saved image reloads"
+                       : "common save-load-save re-saved image reloads");
+
     const q36::HostStateSlotHandle stale = *handle;
     expect(host.release(stale), "HostStatePool releases a live handle");
     expect(host.occupied() == 0, "HostStatePool occupied count after release");
