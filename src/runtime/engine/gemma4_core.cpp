@@ -1876,7 +1876,11 @@ struct Gemma4Core::Impl {
             std::lock_guard lock(r.mutex);
             if (streaming && timing) { r.events.emplace_back(*timing); }
             for (OutputDelta& delta : published) {
-                (delta.channel == OutputChannel::Reasoning ? r.reasoning : r.content) += delta.text;
+                switch (delta.channel) {
+                    case OutputChannel::Content:   r.content   += delta.text; break;
+                    case OutputChannel::Reasoning: r.reasoning += delta.text; break;
+                    case OutputChannel::ToolCall:  break;  // BUG_0378: args must not pollute content
+                }
                 if (streaming) { r.events.emplace_back(std::move(delta)); }
             }
             r.content_logprobs.insert(r.content_logprobs.end(),

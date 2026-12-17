@@ -1346,9 +1346,14 @@ private:
             std::lock_guard lock(request->mutex);
             if (streaming && timing) { request->events.emplace_back(std::move(*timing)); }
             for (OutputDelta& delta : output) {
-                std::string& full = delta.channel == OutputChannel::Reasoning ? request->reasoning
-                                                                              : request->content;
-                full += delta.text;
+                switch (delta.channel) {
+                    case OutputChannel::Content:   request->content   += delta.text; break;
+                    case OutputChannel::Reasoning: request->reasoning += delta.text; break;
+                    // BUG_0378: tool-call argument bytes must not pollute visible content. The
+                    // delta is still forwarded to streaming consumers below, but it never lands in
+                    // request->content. Unreachable in stage 1 (no producer emits ToolCall).
+                    case OutputChannel::ToolCall:  break;
+                }
                 if (streaming) { request->events.emplace_back(std::move(delta)); }
             }
         }

@@ -87,6 +87,7 @@ struct ResolvedSamplingParameters {
 enum class OutputChannel : std::uint8_t {
     Content,
     Reasoning,
+    ToolCall,
 };
 
 struct StopString {
@@ -677,6 +678,14 @@ struct OutputDelta {
     // The log probability records of the content tokens whose text this delta publishes, in token
     // order. Empty unless the request asked for logprobs.
     std::vector<TokenLogprob> logprobs;
+    // BUG_0378 stage 1 contract: incremental tool-call streaming. For ToolCall-channel deltas,
+    // `text` carries the argument fragment bytes; the members below carry the call's position,
+    // name, and open/close markers. All defaulted (and unused until stage 2 lands a producer), so
+    // every existing designated-init construction site compiles and runs unchanged.
+    std::uint32_t tool_call_index  = 0;
+    std::string   tool_name;
+    bool          tool_call_begin  = false;
+    bool          tool_call_end    = false;
 };
 
 // Exact prompt accounting selected at admission. Streaming consumers receive this once before any

@@ -281,6 +281,13 @@ public:
             if (!delta.text.empty() && sink_->on_reasoning) { sink_->on_reasoning(delta.text); }
             return;
         }
+        // BUG_0378 stage 1: route ToolCall deltas to on_tool_call BEFORE the empty-text guard — a
+        // begin/end marker frame may legitimately carry no argument bytes. Dormant in stage 1
+        // (no producer emits a ToolCall delta), so existing Content-only behavior is unchanged.
+        if (delta.channel == ninfer::OutputChannel::ToolCall) {
+            if (sink_->on_tool_call) { sink_->on_tool_call(delta); }
+            return;
+        }
         if (delta.text.empty() && delta.logprobs.empty()) { return; }
         if (sink_->on_content) { sink_->on_content(delta.text, delta.logprobs); }
     }
