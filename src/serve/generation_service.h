@@ -104,6 +104,10 @@ struct StreamSink {
                        std::span<const ninfer::TokenLogprob> logprobs)>
         on_content;
     std::function<void(const std::string& delta_text)> on_reasoning;
+    // BUG_0378 stage 1: tool-call streaming contract. Receives ToolCall-channel OutputDeltas
+    // (argument bytes in .text, position/name/markers in the delta's tool_* members). Defaults to
+    // an empty std::function → no-op; untriggered until stage 2 lands a producer.
+    std::function<void(const ninfer::OutputDelta& delta)> on_tool_call;
     std::function<bool()> is_cancelled;
 };
 
