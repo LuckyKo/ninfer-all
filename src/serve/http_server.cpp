@@ -1089,6 +1089,19 @@ void HttpServer::handle_slot_action(const httplib::Request& req, httplib::Respon
         fail(409, "slot_session_mismatch", mismatch.what());
     } catch (const std::invalid_argument& rejected) {
         fail(400, "slot_" + action + "_failed", rejected.what());
+    } catch (const std::exception& e) {
+        // BUG_0629 Fix A: a device<->host state-image copy failure throws std::runtime_error (or the
+        // std::out_of_range from the host-destination guard) rather than aborting. Route it here so
+        // the request thread unwinds cleanly to a labeled HTTP 500 - the engine stays resident and
+        // the warm KV cache survives, instead of the whole process being evicted and re-prefilled.
+        // Mirror the framework backstop's structured record (:637) so the engine-side failure is still
+        // logged; the §4.1 device fields were already written to stderr by copy_state_async_checked.
+        operational_log_.http_failure(
+            endpoint_name(req.path),
+            make_internal_request_failure(RequestFailurePhase::Http, e.what()),
+            response_request_id(res));
+        // Distinct token so this 500 does not collide with the 400 slot_<action>_failed (invalid_argument).
+        fail(500, "slot_" + action + "_copy_failed", e.what());
     }
 }
 

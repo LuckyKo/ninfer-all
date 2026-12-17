@@ -3,7 +3,9 @@
 #include "core/device.h"
 
 #include <algorithm>
+#include <iostream>
 #include <limits>
+#include <sstream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -158,6 +160,71 @@ StateImageHostLayout plan_host_state_image(const StateImageSpec& spec) {
     }
     host.image_bytes = builder.finish(kStateImageAlignment, "StateImage host image");
     return host;
+}
+
+std::byte* byte_offset(std::byte* base, std::size_t offset) noexcept { return base + offset; }
+
+const std::byte* byte_offset(const std::byte* base, std::size_t offset) noexcept {
+    return base + offset;
+}
+
+constexpr std::size_t kNoPosition = std::numeric_limits<std::size_t>::max();
+
+// Runs one packed state-image async copy. On failure it emits the BUG_0629 §4.1 diagnostic and
+// throws std::runtime_error instead of the std::abort() that CUDA_CHECK performs, so a failed
+// device<->host state transfer surfaces as a clean error (HTTP 500) and never evicts the resident
+// engine. The copy still runs — the failure is reported, never swallowed or zero-filled (masking
+// would silently corrupt saved state). The diagnostic reports the device-side endpoint (`device`)
+// and the shard position (`layer`/`local`/`index`, kNoPosition where not applicable) so a fault
+// maps to a shard/layer; `cudaPointerGetAttributes` on the endpoint separates a wrong-device
+// pointer from a sticky-context error, and the arena comparison flags a genuine out-of-range
+// device-layout offset. NOTE: the reported `err` is cudaMemcpyAsync's own return value (the
+// enqueue's status), NOT a read of the context sticky error — do not "fix" this helper to poll
+// cudaGetLastError, which returns a *later* op's status, not this call's.
+void copy_state_async_checked(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind,
+                              cudaStream_t stream, const char* label, const void* device,
+                              std::size_t host_offset, std::size_t image_bytes,
+                              std::size_t bound_rank, std::size_t layer = kNoPosition,
+                              std::size_t local = kNoPosition, std::size_t index = kNoPosition,
+                              const void* arena_base = nullptr, std::size_t arena_bytes = 0) {
+    const cudaError_t err = cudaMemcpyAsync(dst, src, bytes, kind, stream);
+    if (err == cudaSuccess) {
+        return;
+    }
+    const auto pos = [](std::size_t v) {
+        return v == kNoPosition ? std::string("n/a") : std::to_string(v);
+    };
+    cudaPointerAttributes attr{};
+    const cudaError_t attr_err = cudaPointerGetAttributes(&attr, device);
+    // Build the whole §4.1 record in one buffer and emit it with a single std::cerr write, so a
+    // failure seen across concurrent rank streams cannot interleave into multiple records (the same
+    // interleaving hazard documented at pressure_planner.cpp:725-727).
+    std::ostringstream record;
+    record << "StateImage " << label << ": cudaMemcpyAsync failed: " << cudaGetErrorName(err)
+           << ": " << cudaGetErrorString(err) << "\n"
+           << "  device=" << device << " bytes=" << bytes << " host_offset=" << host_offset
+           << " image_bytes=" << image_bytes << " bound_rank=" << bound_rank << "\n"
+           << "  shard.index=" << pos(index) << " local=" << pos(local) << " layer=" << pos(layer) << "\n";
+    if (arena_base != nullptr) {
+        const auto* d  = static_cast<const std::byte*>(device);
+        const auto* ab = static_cast<const std::byte*>(arena_base);
+        const bool inside = d >= ab && d + bytes <= ab + arena_bytes;
+        record << "  backing arena [" << arena_base << ", +" << arena_bytes
+               << ") contains device ptr? " << (inside ? "yes" : "NO - possible OOB in device layout")
+               << "\n";
+    }
+    if (attr_err == cudaSuccess) {
+        record << "  device pointer.type=" << static_cast<int>(attr.type)
+               << " pointer.device=" << attr.device << " (bound_rank=" << bound_rank << ")\n";
+    } else {
+        record << "  cudaPointerGetAttributes(" << device
+               << ") failed: " << cudaGetErrorName(attr_err) << ": "
+               << cudaGetErrorString(attr_err) << "\n";
+    }
+    record << "  context cudaGetLastError()=" << cudaGetErrorName(cudaGetLastError()) << "\n";
+    std::cerr << record.str();
+    throw std::runtime_error(std::string(label) + ": state image copy failed: " +
+                             cudaGetErrorName(err) + " (" + cudaGetErrorString(err) + ")");
 }
 
 void validate_slot(std::int32_t slot, std::int32_t slot_count, const char* label) {
@@ -404,8 +471,10 @@ StateImageDevicePool::StateImageDevicePool(std::span<const DeviceSpan> backings,
         throw std::invalid_argument("StateImage shard inventory is inconsistent");
     }
     rank_devices_.reserve(backings.size());
+    rank_backings_.reserve(backings.size());
     for (const DeviceSpan& backing : backings) {
         rank_devices_.push_back(memory_device(backing.data));
+        rank_backings_.push_back(backing);
     }
     linear_.reserve(layout.shards.size());
     for (std::size_t index = 0; index < layout.shards.size(); ++index) {
@@ -460,6 +529,25 @@ StateImageDevicePool::StateImageDevicePool(std::span<const DeviceSpan> backings,
     device_spec.sealed_edges = host_layout_.spec.sealed_edges;
     if (!same_host_layout(host_layout_, plan_host_state_image(device_spec))) {
         throw std::invalid_argument("StateImage host layout does not match its device components");
+    }
+    // Construction-time geometry invariant (BUG_0629 §6 Fix A.2): the last recurrent part of the
+    // highest layer held by every shard must land inside the host image. Checked once here at zero
+    // runtime cost so a layout regression fails at pool build, not at a later copy. Mirrors the
+    // per-copy recurrent range guard in copy_to_host / copy_from_host.
+    for (std::size_t index = 0; index < linear_.size(); ++index) {
+        const std::size_t local_layers = linear_[index]->layer_count();
+        if (local_layers == 0) { continue; }
+        if (shards_[index].first_layer + local_layers > host_layout_.spec.linear.layers) {
+            throw std::invalid_argument("StateImage shard layers exceed the host image layout");
+        }
+        const std::size_t last_layer           = shards_[index].first_layer + local_layers - 1;
+        const std::size_t max_recurrent_offset = host_layout_.linear_recurrent.offset +
+                                                 last_layer * host_layout_.linear_recurrent_layer_bytes +
+                                                 recurrent_part_offset_[index] +
+                                                 linear_[index]->recurrent_slot(0, 0).bytes();
+        if (max_recurrent_offset > host_layout_.image_bytes) {
+            throw std::invalid_argument("StateImage recurrent region exceeds the host image");
+        }
     }
     if (layout.dflash_local) {
         if (layout.dflash_local->lane_capacity != linear_.front()->slot_count()) {
@@ -712,8 +800,11 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
     for_each_host_component(
         source, [&](std::size_t rank, void* device, std::size_t offset, std::size_t bytes) {
             const HoldingDeviceBinding bind(rank_devices_[rank]);
-            CUDA_CHECK(cudaMemcpyAsync(destination.data + offset, device, bytes,
-                                       cudaMemcpyDeviceToHost, streams[rank]));
+            copy_state_async_checked(byte_offset(destination.data, offset), device, bytes,
+                                     cudaMemcpyDeviceToHost, streams[rank], "copy_to_host",
+                                     device, offset, host_layout_.image_bytes, rank, kNoPosition,
+                                     kNoPosition, kNoPosition, rank_backings_[rank].data,
+                                     rank_backings_[rank].bytes);
         });
 }
 
@@ -725,8 +816,11 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
     for_each_host_component(
         destination, [&](std::size_t rank, void* device, std::size_t offset, std::size_t bytes) {
             const HoldingDeviceBinding bind(rank_devices_[rank]);
-            CUDA_CHECK(cudaMemcpyAsync(device, source.data + offset, bytes, cudaMemcpyHostToDevice,
-                                       streams[rank]));
+            copy_state_async_checked(device, byte_offset(source.data, offset), bytes,
+                                     cudaMemcpyHostToDevice, streams[rank], "copy_from_host",
+                                     device, offset, host_layout_.image_bytes, rank, kNoPosition,
+                                     kNoPosition, kNoPosition, rank_backings_[rank].data,
+                                     rank_backings_[rank].bytes);
         });
 }
 
@@ -770,9 +864,14 @@ void StateImageDevicePool::copy_to_host_segments(std::int32_t source,
             split_segments(
                 offset, bytes, segment_bytes,
                 [&](std::size_t segment, std::size_t within, std::size_t done, std::size_t count) {
-                    CUDA_CHECK(cudaMemcpyAsync(segments[segment] + within,
-                                               static_cast<const std::byte*>(device) + done, count,
-                                               cudaMemcpyDeviceToHost, streams[rank]));
+                    copy_state_async_checked(segments[segment] + within,
+                                             static_cast<const std::byte*>(device) + done, count,
+                                             cudaMemcpyDeviceToHost, streams[rank],
+                                             "copy_to_host_segments",
+                                             static_cast<const std::byte*>(device) + done,
+                                             offset + done, host_layout_.image_bytes, rank, kNoPosition,
+                                             kNoPosition, kNoPosition, rank_backings_[rank].data,
+                                             rank_backings_[rank].bytes);
                 });
         });
 }
@@ -823,9 +922,13 @@ void StateImageDevicePool::copy_from_host_segments(std::span<const std::byte* co
             split_segments(
                 offset, bytes, segment_bytes,
                 [&](std::size_t segment, std::size_t within, std::size_t done, std::size_t count) {
-                    CUDA_CHECK(cudaMemcpyAsync(static_cast<std::byte*>(device) + done,
-                                               segments[segment] + within, count,
-                                               cudaMemcpyHostToDevice, streams[rank]));
+                    copy_state_async_checked(static_cast<std::byte*>(device) + done,
+                                             segments[segment] + within, count, cudaMemcpyHostToDevice,
+                                             streams[rank], "copy_from_host_segments",
+                                             static_cast<std::byte*>(device) + done, offset + done,
+                                             host_layout_.image_bytes, rank, kNoPosition, kNoPosition,
+                                             kNoPosition, rank_backings_[rank].data,
+                                             rank_backings_[rank].bytes);
                 });
         });
 }

@@ -298,6 +298,9 @@ private:
     // The device holding each rank's backing: a rank's copies and memsets run with that device
     // current (HoldingDeviceBinding).
     std::vector<int> rank_devices_;
+    // Each rank's persistent device region (base + size), kept so a failed copy's diagnostic can
+    // report whether the device pointer fell inside the shard's own backing arena (BUG_0629 §4.1).
+    std::vector<DeviceSpan> rank_backings_;
     std::vector<std::unique_ptr<LinearAttentionStatePool>> linear_;
     Tensor continuation_hidden_;
     std::optional<CyclicKVCache> dflash_local_;
