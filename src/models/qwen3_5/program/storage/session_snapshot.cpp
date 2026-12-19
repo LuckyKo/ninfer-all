@@ -422,8 +422,10 @@ ProgramImpl::continuation_summary(const ContinuationHandle& continuation) const 
 
 // DFlash/DFlash2 local K/V rides in the StateImage payload; cross-backend
 // restore is gated by config/geometry equality below (restore_continuation).
-SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continuation,
-                                               std::string_view model_binding) {
+SessionSnapshot
+ProgramImpl::save_continuation(const ContinuationHandle& continuation,
+                               std::string_view model_binding,
+                               const std::function<void(std::span<const std::uint8_t>)>& chunk_sink) {
     if (!valid_continuation(continuation)) {
         throw std::invalid_argument("continuation holds no retained session");
     }
@@ -603,38 +605,55 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
     const std::size_t text_kv_offset = state_layout.image_bytes * unique_states.size();
     const std::size_t backend_kv_offset =
         text_kv_offset + static_cast<std::size_t>(config.text_page_stride) * session.text_pages;
-    const HostBytes payload(backend_kv_offset +
-                            static_cast<std::size_t>(config.backend_page_stride) *
-                                session.backend_pages);
-    auto* const base = reinterpret_cast<std::byte*>(payload.data());
+    const std::size_t payload_bytes =
+        backend_kv_offset +
+        static_cast<std::size_t>(config.backend_page_stride) * session.backend_pages;
+    const bool streaming = static_cast<bool>(chunk_sink);
+    // In streaming mode, chunks flow directly from the pinned readback ring to `chunk_sink` in
+    // file order without allocating a multi-GB HostBytes buffer.
+    HostBytes payload;
+    if (!streaming) { payload = HostBytes(payload_bytes); }
+    auto* const base = streaming ? nullptr : reinterpret_cast<std::byte*>(payload.data());
 
     // The catalogued images and pages are immutable and no transaction is open, but the unit that
-    // last wrote them may still be in flight on the compute streams, which also order these
-    // copies behind it.
-    const RankStreams streams = compute_streams;
+    // last wrote them may still be in flight on the compute streams. Drain compute once, then run
+    // the D2H copies on the dedicated non-blocking transfer streams.
+    synchronize_streams(compute_streams);
+    const RankStreams streams = transfer_streams;
+    if (streaming) { chunk_sink(metadata); }
     DeviceReadback readback(device, streams,
                             std::max({kSnapshotPieceBytes, text_layout.page_stride,
                                       backend_layout ? backend_layout->page_stride : 0}),
-                            payload.size());
+                            payload_bytes, chunk_sink);
     for (std::size_t index = 0; index < unique_states.size(); ++index) {
         const StateImageHandle image = unique_states[index];
-        std::byte* const image_out   = base + index * state_layout.image_bytes;
+        std::byte* const image_out =
+            streaming ? nullptr : base + index * state_layout.image_bytes;
         if (state_store->residency(image) == StateReplicaResidency::HostOnly) {
             const std::optional<qwen3_5::HostStateImageConstView> view =
                 state_store->host_view(image);
             if (!view || view->data == nullptr) {
                 throw std::logic_error("retained session StateImage has no published Host replica");
             }
-            readback.copy(image_out, view->data, state_layout.image_bytes);
+            if (streaming) {
+                readback.copy(view->data, state_layout.image_bytes);
+            } else {
+                readback.copy(image_out, view->data, state_layout.image_bytes);
+            }
             continue;
         }
         for (std::size_t begin = 0; begin < state_layout.image_bytes;) {
             const std::size_t count =
                 std::min(readback.piece_bytes(), state_layout.image_bytes - begin);
-            readback.read(image_out + begin, count, [&](std::byte* staging) {
+            const auto issue = [&](std::byte* staging) {
                 state_images->copy_to_host_range(state_store->physical_slot(image), begin, count,
                                                  staging, streams);
-            });
+            };
+            if (streaming) {
+                readback.read(count, issue);
+            } else {
+                readback.read(image_out + begin, count, issue);
+            }
             begin += count;
         }
     }
@@ -648,16 +667,25 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
                                         std::size_t payload_offset) {
         const DeviceKVPagePool& pool = pages.physical_pool();
         const std::size_t run_pages  = readback.piece_bytes() / layout.page_stride;
-        const auto page_out          = [&](std::uint32_t page) {
-            return base + payload_offset + static_cast<std::size_t>(page) * layout.page_stride;
+        const auto page_out          = [&](std::uint32_t page) -> std::byte* {
+            return streaming
+                       ? nullptr
+                       : base + payload_offset + static_cast<std::size_t>(page) * layout.page_stride;
         };
         std::vector<DeviceKVPageHandle> run;
         run.reserve(run_pages);
         std::uint32_t run_begin = 0;
         const auto flush_run    = [&] {
-            readback.read(
-                page_out(run_begin), run.size() * layout.page_stride,
-                [&](std::byte* staging) { pool.copy_to_host(run, staging, layout, streams); });
+            if (run.empty()) { return; }
+            const std::size_t run_bytes = run.size() * layout.page_stride;
+            const auto issue = [&](std::byte* staging) {
+                pool.copy_to_host(run, staging, layout, streams);
+            };
+            if (streaming) {
+                readback.read(run_bytes, issue);
+            } else {
+                readback.read(page_out(run_begin), run_bytes, issue);
+            }
             run.clear();
         };
         for (std::uint32_t page = 0; page < page_count; ++page) {
@@ -673,16 +701,19 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
                 !host_kv_extents) {
                 throw std::logic_error("retained session KV page has no current replica");
             }
-            const HostKVPageReplica& replica    = pages.host_replica(logical);
+            const HostKVPageReplica& replica     = pages.host_replica(logical);
             const HostKVAllocationConstView view = host_kv_extents->view(replica.extent);
             if (view.layout().page_stride != layout.page_stride ||
                 replica.page_offset >= view.page_count()) {
                 throw std::logic_error("retained session Host replica layout is inconsistent");
             }
-            readback.copy(page_out(page),
-                          view.data() +
-                              static_cast<std::size_t>(replica.page_offset) * layout.page_stride,
-                          layout.page_stride);
+            const std::byte* const src =
+                view.data() + static_cast<std::size_t>(replica.page_offset) * layout.page_stride;
+            if (streaming) {
+                readback.copy(src, layout.page_stride);
+            } else {
+                readback.copy(page_out(page), src, layout.page_stride);
+            }
         }
         flush_run();
     };
@@ -693,8 +724,10 @@ SessionSnapshot ProgramImpl::save_continuation(const ContinuationHandle& continu
                            session.backend_pages, *backend_layout, backend_kv_offset);
     }
     readback.finish();
-    snapshot.bytes.append(std::move(metadata));
-    snapshot.bytes.append(payload.share(0), payload.size());
+    if (!streaming) {
+        snapshot.bytes.append(std::move(metadata));
+        snapshot.bytes.append(payload.share(0), payload.size());
+    }
     return snapshot;
 }
 

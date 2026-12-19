@@ -683,9 +683,10 @@ ReleaseResult Program::release_continuation(ContinuationHandle&& continuation,
     return impl_->release_continuation(std::move(continuation), best_effort);
 }
 
-SessionSnapshot Program::save_continuation(const ContinuationHandle& continuation,
-                                           std::string_view model_binding) {
-    return impl_->save_continuation(continuation, model_binding);
+SessionSnapshot
+Program::save_continuation(const ContinuationHandle& continuation, std::string_view model_binding,
+                           const std::function<void(std::span<const std::uint8_t>)>& chunk_sink) {
+    return impl_->save_continuation(continuation, model_binding, chunk_sink);
 }
 
 ContinuationHandle Program::restore_continuation(std::span<const std::uint8_t> snapshot,

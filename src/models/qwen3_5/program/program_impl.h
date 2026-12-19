@@ -880,7 +880,8 @@ public:
     release_continuation(ContinuationHandle&& continuation, bool best_effort = false) noexcept;
 
     [[nodiscard]] qwen3_5::SessionSnapshot
-    save_continuation(const ContinuationHandle& continuation, std::string_view model_binding);
+    save_continuation(const ContinuationHandle& continuation, std::string_view model_binding,
+                      const std::function<void(std::span<const std::uint8_t>)>& chunk_sink = {});
     [[nodiscard]] ContinuationHandle restore_continuation(std::span<const std::uint8_t> snapshot,
                                                           std::string_view model_binding);
     [[nodiscard]] std::uint32_t

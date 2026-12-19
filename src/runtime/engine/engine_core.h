@@ -563,7 +563,8 @@ public:
     [[nodiscard]] typename ModelContract::SessionSnapshot
     save_slot(std::uint32_t slot, std::string_view model_binding,
               std::string_view expected_digest, std::string_view session_path,
-              const std::function<void()>& claim) {
+              const std::function<void()>& claim,
+              const std::function<void(std::span<const std::uint8_t>)>& chunk_sink = {}) {
         std::scoped_lock lock(execution_mutex_);
         const DeviceWaitWatch watched(device_, "Engine caller");
         device_.bind_to_current_thread();
@@ -574,7 +575,8 @@ public:
             throw std::invalid_argument("slot holds no retained session");
         }
         require_session_digest(view, expected_digest);
-        auto snapshot = instance_.program->save_continuation(*view.handle, model_binding);
+        auto snapshot =
+            instance_.program->save_continuation(*view.handle, model_binding, chunk_sink);
         bind_slot_session(slot, session_path);
         claim();
         return snapshot;

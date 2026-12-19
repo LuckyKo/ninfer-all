@@ -2208,10 +2208,15 @@ SlotSaveResult Engine::save_slot(std::uint32_t slot, const std::string& path,
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         return result;
     }
+    SnapshotFileWriter file_writer(path);
     auto snapshot = impl_->generation_core().save_slot(
         slot, slot_model_binding(impl_->options, impl_->load), expected_digest, path,
-        [&] { impl_->spill_guard.claim(path); });
-    result.bytes = write_snapshot_file(path, snapshot.bytes);
+        [&] { impl_->spill_guard.claim(path); },
+        [&](std::span<const std::uint8_t> chunk) { file_writer.write(chunk); });
+    for (const SnapshotBytes::Piece& piece : snapshot.bytes.pieces()) {
+        file_writer.write({piece.data.get(), piece.bytes});
+    }
+    result.bytes = file_writer.commit();
     impl_->spill_guard.note_authoritative(path, snapshot.tokens);
 
     result.tokens         = snapshot.tokens;

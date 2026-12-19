@@ -82,6 +82,59 @@ void reads(ninfer::DeviceContext& context) {
         } catch (const std::invalid_argument&) { threw = true; }
         check(threw, name + ": more than a piece is refused");
     }
+
+    // Streaming sink mode: interleaved device reads and host copies must arrive in exact order.
+    {
+        memory.fill(0);
+        CUDA_CHECK(
+            cudaMemcpyAsync(memory.p, source.p, kBytes, cudaMemcpyDeviceToDevice, context.stream));
+        std::vector<std::uint8_t> streamed;
+        std::vector<std::uint8_t> interleaved_expected;
+        streamed.reserve(kBytes * 2);
+        interleaved_expected.reserve(kBytes * 2);
+        ninfer::DeviceReadback readback(
+            context, context.stream, kPiece, kBytes * 2,
+            [&](std::span<const std::uint8_t> chunk) {
+                streamed.insert(streamed.end(), chunk.begin(), chunk.end());
+            });
+        for (std::size_t at = 0; at < kBytes;) {
+            const std::size_t count = std::min(at % 3 == 0 ? kPiece : kPiece / 3 + 1, kBytes - at);
+            readback.read(count, [&](std::byte* staging) {
+                CUDA_CHECK(cudaMemcpyAsync(staging, static_cast<const std::byte*>(memory.p) + at,
+                                           count, cudaMemcpyDeviceToHost, context.stream));
+            });
+            interleaved_expected.insert(interleaved_expected.end(), expected.begin() + at,
+                                        expected.begin() + at + count);
+            readback.copy(host.data() + at, count);
+            interleaved_expected.insert(interleaved_expected.end(), host.begin() + at,
+                                        host.begin() + at + count);
+            at += count;
+        }
+        readback.finish();
+        check(streamed == interleaved_expected, "streaming: interleaved bytes match in order");
+    }
+
+    // Streaming sink failure: first error stops subsequent sink calls and surfaces on finish().
+    {
+        std::size_t sink_calls = 0;
+        ninfer::DeviceReadback readback(
+            context, context.stream, kPiece, kBytes, [&](std::span<const std::uint8_t>) {
+                ++sink_calls;
+                throw std::runtime_error("sink boom");
+            });
+        readback.copy(host.data(), 16);
+        readback.copy(host.data() + 16, 16);
+        readback.read(16, [&](std::byte* staging) {
+            CUDA_CHECK(cudaMemcpyAsync(staging, source.p, 16, cudaMemcpyDeviceToHost,
+                                       context.stream));
+        });
+        bool threw = false;
+        try {
+            readback.finish();
+        } catch (const std::runtime_error&) { threw = true; }
+        check(threw, "streaming: sink failure reaches finish()");
+        check(sink_calls == 1, "streaming: stops invoking sink after first failure");
+    }
 }
 
 } // namespace
