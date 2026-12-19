@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -24,10 +25,14 @@ namespace ninfer {
 
 class DeviceReadback {
 public:
+    using Sink = std::function<void(std::span<const std::uint8_t>)>;
+
     // Pieces hold `piece_bytes` each. `total_bytes` is about what the caller will copy and sets the
     // number of threads. The device copies go on `streams`, one stream of each rank of `device`.
+    // When `sink` is set, a single FIFO worker thread passes landed pieces and host spans to `sink`
+    // in submission order with no intermediate host buffer.
     DeviceReadback(const DeviceContext& device, RankStreams streams, std::size_t piece_bytes,
-                   std::uint64_t total_bytes);
+                   std::uint64_t total_bytes, Sink sink = {});
     // Waits for everything issued.
     ~DeviceReadback();
 
@@ -44,6 +49,11 @@ public:
 
     // A copy between host addresses on the same threads. `source` stays as it is until finish().
     void copy(void* destination, const void* source, std::size_t bytes);
+
+    // Streaming variants (require a non-empty `sink`): deliver bytes to `sink` in submission order
+    // without copying into an intermediate host buffer.
+    void read(std::size_t bytes, const std::function<void(std::byte* staging)>& issue);
+    void copy(const void* source, std::size_t bytes);
 
     // Waits for every copy; rethrows the first failure of one.
     void finish();
@@ -73,6 +83,7 @@ private:
     RankStreams streams_;
     std::size_t piece_bytes_;
     std::size_t piece_limit_ = kMaximumPieces;
+    Sink sink_;
     std::vector<std::unique_ptr<Piece>> pieces_;
 
     std::mutex mutex_;

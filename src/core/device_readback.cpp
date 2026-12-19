@@ -10,10 +10,12 @@
 namespace ninfer {
 
 DeviceReadback::DeviceReadback(const DeviceContext& device, RankStreams streams,
-                               std::size_t piece_bytes, std::uint64_t total_bytes)
-    : device_(device), streams_(streams), piece_bytes_(piece_bytes) {
+                               std::size_t piece_bytes, std::uint64_t total_bytes, Sink sink)
+    : device_(device), streams_(streams), piece_bytes_(piece_bytes), sink_(std::move(sink)) {
     if (piece_bytes == 0) { throw std::invalid_argument("device readback pieces are empty"); }
-    const std::size_t threads = host_copy_threads(total_bytes);
+    // Streaming mode must invoke `sink_` strictly in submission order, so it uses one FIFO drain
+    // thread while the caller keeps the ring of pinned pieces busy with D2H copies.
+    const std::size_t threads = sink_ ? 1U : host_copy_threads(total_bytes);
     threads_.reserve(threads);
     try {
         for (std::size_t i = 0; i < threads; ++i) {
@@ -84,6 +86,17 @@ void DeviceReadback::copy(void* destination, const void* source, std::size_t byt
     add(Job{.destination = destination, .source = source, .bytes = bytes});
 }
 
+void DeviceReadback::read(std::size_t bytes,
+                          const std::function<void(std::byte* staging)>& issue) {
+    if (!sink_) { throw std::logic_error("streaming DeviceReadback::read requires a sink"); }
+    read(nullptr, bytes, issue);
+}
+
+void DeviceReadback::copy(const void* source, std::size_t bytes) {
+    if (!sink_) { throw std::logic_error("streaming DeviceReadback::copy requires a sink"); }
+    copy(nullptr, source, bytes);
+}
+
 void DeviceReadback::finish() {
     std::unique_lock lock(mutex_);
     progressed_.wait(lock, [&] { return unfinished_ == 0; });
@@ -106,11 +119,20 @@ void DeviceReadback::work() {
         if (jobs_.empty()) { return; }
         const Job job = jobs_.front();
         jobs_.pop_front();
+        const bool skip_sink = sink_ && failure_ != nullptr;
         lock.unlock();
         std::exception_ptr failure;
         try {
             if (job.piece != nullptr) { job.piece->landed.synchronize(); }
-            if (job.bytes != 0) { std::memcpy(job.destination, job.source, job.bytes); }
+            if (job.bytes != 0) {
+                if (sink_) {
+                    if (!skip_sink) {
+                        sink_({static_cast<const std::uint8_t*>(job.source), job.bytes});
+                    }
+                } else {
+                    std::memcpy(job.destination, job.source, job.bytes);
+                }
+            }
         } catch (...) { failure = std::current_exception(); }
         lock.lock();
         if (failure && !failure_) { failure_ = failure; }

@@ -91,7 +91,46 @@ void round_trips(const std::filesystem::path& root) {
                   name + ": file size");
             const HostBytes read = ninfer::read_snapshot_file(path);
             check(std::ranges::equal(read.span(), expected), name + ": bytes");
+
+            // Streaming SnapshotFileWriter must produce identical file bytes and checksum.
+            const std::filesystem::path stream_path = root / "slot-stream.bin";
+            ninfer::SnapshotFileWriter writer(stream_path);
+            for (const SnapshotBytes::Piece& piece : pieces.pieces()) {
+                writer.write({piece.data.get(), piece.bytes});
+            }
+            check(writer.bytes_written() == bytes, name + ": stream bytes_written");
+            const std::uint64_t stream_written = writer.commit();
+            check(stream_written == std::filesystem::file_size(stream_path) &&
+                      stream_written == ninfer::snapshot_file_bytes(bytes),
+                  name + ": stream file size");
+            const HostBytes stream_read = ninfer::read_snapshot_file(stream_path);
+            check(std::ranges::equal(stream_read.span(), expected), name + ": stream bytes");
+            std::filesystem::remove(stream_path);
         }
+    }
+    {
+        // Uncommitted SnapshotFileWriter must not leave a staging file or publish target.
+        const std::filesystem::path abandoned = root / "abandoned.bin";
+        {
+            ninfer::SnapshotFileWriter writer(abandoned);
+            const std::vector<std::uint8_t> part = noise(1024, 7);
+            writer.write(part);
+        }
+        check(!std::filesystem::exists(abandoned), "uncommitted writer does not publish");
+        for (const auto& entry : std::filesystem::directory_iterator(root)) {
+            check(entry.path().filename().string().find(".tmp.") == std::string::npos,
+                  "uncommitted writer leaves no staging file");
+        }
+    }
+    {
+        // Empty commit (0 payload bytes) produces a valid trailer-only snapshot.
+        const std::filesystem::path empty_path = root / "empty.bin";
+        ninfer::SnapshotFileWriter writer(empty_path);
+        const std::uint64_t written = writer.commit();
+        check(written == ninfer::snapshot_file_bytes(0), "empty stream file size");
+        const HostBytes read = ninfer::read_snapshot_file(empty_path);
+        check(read.size() == 0, "empty stream bytes");
+        std::filesystem::remove(empty_path);
     }
     check(std::distance(std::filesystem::directory_iterator(root), {}) == 1,
           "a write leaves no staging file");

@@ -86,6 +86,32 @@ void for_each_block(std::size_t count, std::size_t threads,
 // snapshot; returns its size. Throws std::invalid_argument when the file cannot be written.
 std::uint64_t write_snapshot_file(const std::filesystem::path& path, const SnapshotBytes& bytes);
 
+// Streaming writer for a slot file: accepts bytes in file order, hashes each kSnapshotBlockBytes
+// block incrementally, writes them to a staging file beside `path` (write-through on Windows), and
+// appends the NINFSUM2 trailer before renaming into place on commit(). The staging file is opened
+// lazily on first write and removed on destruction if not committed.
+class SnapshotFileWriter {
+public:
+    explicit SnapshotFileWriter(std::filesystem::path path);
+    ~SnapshotFileWriter();
+
+    SnapshotFileWriter(const SnapshotFileWriter&)            = delete;
+    SnapshotFileWriter& operator=(const SnapshotFileWriter&) = delete;
+    SnapshotFileWriter(SnapshotFileWriter&&) noexcept;
+    SnapshotFileWriter& operator=(SnapshotFileWriter&&) noexcept;
+
+    void write(std::span<const std::uint8_t> bytes);
+    // Finishes the block checksum, appends the trailer, closes, and renames into place.
+    // Returns the total slot file size including the trailer.
+    std::uint64_t commit();
+
+    [[nodiscard]] std::uint64_t bytes_written() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // The bytes of a slot file, checked against its trailer. Throws std::invalid_argument when the
 // file cannot be read, is no slot file of this build's format or is corrupt.
 [[nodiscard]] HostBytes read_snapshot_file(const std::filesystem::path& path);
