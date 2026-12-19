@@ -336,7 +336,7 @@ void ProgramImpl::prepare_graphs() {
                                         rope_yarn,
                                         fast_prefill_kernel,
                                         mtp_attention_window, experts.get(), steering.get(),
-                                        read_ahead.get(), 0, weight_ahead.get()};
+                                        read_ahead.get(), weight_ahead.get(), 0};
     };
 
     const auto& text_attention = *parameters.model.config().text.attention;

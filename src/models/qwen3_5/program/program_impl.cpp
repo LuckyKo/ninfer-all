@@ -1193,7 +1193,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
             execution::PrefillContext schedule_state{
                 {device, parameters, work, state_images->linear(0), nullptr, io, prefill_hidden,
                  prefill_chunk, proposal_head, stage_runtime.get(), rope_yarn, fast_prefill_kernel,
-                 mtp_attention_window, experts.get(), steering.get(), nullptr,
+                 mtp_attention_window, experts.get(), steering.get(), nullptr, nullptr,
                  prefill_microchunk_tokens},
                 decoder->text_kv.execution_view(text_kv_addresses->execution_row(*address)),
                 {},
