@@ -295,6 +295,10 @@ struct SlotState {
     // Retained: the session depth. Processing: the prompt tokens reused from the cache.
     std::uint32_t cached_tokens = 0;
     std::string session_digest;
+    // Basename of the slot file bound to this cell by save/restore (empty when unbound).
+    std::string session_file;
+    // Monotonic sequence assigned when a finished request publishes into this cell (0 = none).
+    std::uint64_t publication_seq = 0;
     // Restorable checkpoints of a retained session, ascending by frontier.
     std::vector<SlotCheckpoint> checkpoints;
 };

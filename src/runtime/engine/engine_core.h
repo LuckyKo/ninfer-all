@@ -170,6 +170,7 @@ public:
         if constexpr (kLegacyContextCache) {
             catalog_pinned_grafts();
             slot_session_paths_.resize(resources_.catalog_capacity());
+            slot_publication_seq_.resize(resources_.catalog_capacity());
             slot_digest_cache_.resize(resources_.catalog_capacity());
             resources_.set_eviction_observer(
                 [this](std::uint32_t slot,
@@ -1107,6 +1108,12 @@ private:
 
     void clear_slot_session(std::uint32_t slot) noexcept {
         if (slot < slot_session_paths_.size()) { slot_session_paths_[slot].clear(); }
+        if (slot < slot_publication_seq_.size()) { slot_publication_seq_[slot] = 0; }
+    }
+
+    static std::string slot_session_basename(std::string_view path) {
+        const std::size_t slash = path.find_last_of("/\\");
+        return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
     }
 
     // A slot file binds to at most one cell. A conversation's live continuation can move to a
@@ -1142,12 +1149,17 @@ private:
                 cache.digest      = instance_.program->continuation_digest(*view.handle);
                 cache.checkpoints = instance_.program->continuation_checkpoints(*view.handle);
             }
-            SlotState& state     = out[slot];
-            state.retained       = true;
-            state.prompt_tokens  = cache.depth;
-            state.cached_tokens  = cache.depth;
-            state.session_digest = cache.digest;
-            state.checkpoints    = cache.checkpoints;
+            SlotState& state      = out[slot];
+            state.retained        = true;
+            state.prompt_tokens   = cache.depth;
+            state.cached_tokens   = cache.depth;
+            state.session_digest  = cache.digest;
+            state.session_file    = slot < slot_session_paths_.size() && !slot_session_paths_[slot].empty()
+                                        ? slot_session_basename(slot_session_paths_[slot])
+                                        : std::string();
+            state.publication_seq =
+                slot < slot_publication_seq_.size() ? slot_publication_seq_[slot] : 0ULL;
+            state.checkpoints     = cache.checkpoints;
         }
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
             if (slots_[lane] == nullptr) { continue; }
@@ -1830,6 +1842,9 @@ private:
                         request->retained_slot = static_cast<std::int32_t>(*publication);
                         request->retained_session_digest =
                             instance_.program->continuation_digest(*view.handle);
+                        if (*publication < slot_publication_seq_.size()) {
+                            slot_publication_seq_[*publication] = next_slot_publication_seq_++;
+                        }
                         // A conversation continued from a retained source lives on in the new
                         // cell; its slot file follows it there, leaving the older copy unbound.
                         if (retained_source && *retained_source != *publication &&
@@ -4195,6 +4210,8 @@ private:
         std::vector<SlotCheckpoint> checkpoints;
     };
     std::vector<std::string> slot_session_paths_;
+    std::vector<std::uint64_t> slot_publication_seq_;
+    std::uint64_t next_slot_publication_seq_ = 1;
     std::vector<SlotDigestCacheEntry> slot_digest_cache_;
     std::string eviction_model_binding_;
     std::function<void(std::string, typename ModelContract::SessionSnapshot&&)> eviction_sink_;
