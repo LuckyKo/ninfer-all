@@ -932,6 +932,8 @@ void HttpServer::handle_slots(const httplib::Request& req, httplib::Response& re
                          {"is_processing", state.processing},
                          {"retained", state.retained},
                          {"session_digest", state.session_digest},
+                         {"session_file", state.session_file},
+                         {"publication_seq", state.publication_seq},
                          {"checkpoints", std::move(checkpoints)},
                          {"n_ctx", context},
                          {"n_prompt_tokens", state.prompt_tokens},
