@@ -1,0 +1,987 @@
+Test project N:/work/WD/ninfer-all/build-win-120a
+  Test   #1: ninfer_public_api_test
+  Test   #2: ninfer_wide_math_test
+  Test   #3: ninfer_multi_gpu_test
+  Test   #4: ninfer_io_priority_test
+  Test   #5: ninfer_arena_ranks_test
+  Test   #6: ninfer_host_kv_clamp_test
+  Test   #7: ninfer_device_buffer_visibility_test
+  Test   #8: ninfer_legacy_memset_visibility_test
+  Test   #9: ninfer_expert_tier_test
+  Test  #10: ninfer_expert_delivery_test
+  Test  #11: ninfer_vmm_graph_remap_test
+  Test  #12: ninfer_evictable_kv_pool_test
+  Test  #13: ninfer_evictable_weight_pool_test
+  Test  #14: ninfer_suspend_memory_test
+  Test  #15: ninfer_disk_kv_store_test
+  Test  #16: ninfer_snapshot_file_test
+  Test  #17: ninfer_file_read_pool_test
+  Test  #18: ninfer_file_read_queue_test
+  Test  #19: ninfer_expert_direct_test
+  Test  #20: ninfer_disk_kv_bridge_test
+  Test  #21: ninfer_device_test
+  Test  #22: ninfer_device_wait_test
+  Test  #23: ninfer_device_sync_spin_test
+  Test  #24: ninfer_device_sync_blocking_test
+  Test  #25: ninfer_device_sync_yield_test
+  Test  #26: ninfer_device_sync_auto_test
+  Test  #27: ninfer_device_sync_invalid_test
+  Test  #28: ninfer_device_new_thread_binding_test
+  Test  #29: ninfer_decode_graph_test
+  Test  #30: ninfer_tensor_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_arena_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_arena_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_arena_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_arena_test.exe.exe
+  Test  #31: ninfer_arena_test
+  Test  #32: ninfer_layout_test
+  Test  #33: ninfer_materialization_budget_test
+  Test  #34: ninfer_kv_cache_test
+  Test  #35: ninfer_device_readback_test
+  Test  #36: ninfer_state_store_test
+  Test  #37: ninfer_gdn_replay_records_test
+  Test  #38: ninfer_host_timing_test
+  Test  #39: ninfer_jinja_test
+  Test  #40: ninfer_chat_templates_test
+  Test  #41: ninfer_structured_output_test
+  Test  #42: ninfer_bad_words_test
+  Test  #43: ninfer_banned_scripts_test
+  Test  #44: ninfer_unicode_scalar_output_test
+  Test  #45: ninfer_nfc_test
+  Test  #46: ninfer_unique_strings_test
+  Test  #47: ninfer_structured_unique_test
+  Test  #48: ninfer_unique_strings_masks_test
+  Test  #49: ninfer_artifact_reader_test
+  Test  #50: ninfer_artifact_selection_test
+  Test  #51: ninfer_artifact_permute_row_split_test
+  Test  #52: ninfer_artifact_materialization_test
+  Test  #53: ninfer_artifact_writer_interop_test
+  Test  #54: ninfer_artifact_selected_upload_stress_test
+  Test  #55: ninfer_admission_policy_test
+  Test  #56: ninfer_numerical_failure_test
+  Test  #57: ninfer_host_memory_test
+  Test  #58: ninfer_context_cost_test
+  Test  #59: ninfer_prefill_pacing_test
+  Test  #60: ninfer_checkpoint_recovery_impact_test
+  Test  #61: ninfer_slot_spill_guard_test
+  Test  #62: ninfer_worker_recovery_test
+  Test  #63: ninfer_resource_manager_test
+  Test  #64: ninfer_kv_capacity_test
+  Test  #65: ninfer_device_profile_test
+  Test  #66: ninfer_context_cache_defaults_test
+  Test  #67: ninfer_sampling_defaults_test
+  Test  #68: ninfer_prefix_cache_index_test
+  Test  #69: ninfer_context_image_store_test
+  Test  #70: ninfer_effective_thinking_budget_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_kv_page_admission_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_kv_page_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_kv_page_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_kv_page_admission_test.exe.exe
+  Test  #71: ninfer_kv_page_admission_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_shared_context_admission_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_shared_context_admission_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_shared_context_admission_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_shared_context_admission_test.exe.exe
+  Test  #72: ninfer_shared_context_admission_test
+  Test  #73: ninfer_engine_logprobs_real_test
+  Test  #74: ninfer_prompt_scores_test
+  Test  #75: ninfer_engine_stop_string_real_test
+  Test  #76: ninfer_engine_session_digest_real_test
+  Test  #77: ninfer_engine_departure_real_test
+  Test  #78: ninfer_engine_first_token_real_test
+  Test  #79: ninfer_engine_auto_spec_real_test
+  Test  #80: ninfer_engine_kv_page_pool_real_test
+  Test  #81: ninfer_engine_bad_words_real_test
+  Test  #82: ninfer_media_decode_test
+  Test  #83: ninfer_prompt_input_test
+  Test  #84: ninfer_pretty_logging_test
+  Test  #85: ninfer_log_colour_test
+  Test  #86: ninfer_perplexity_evaluation_test
+  Test  #87: ninfer_launch_config_test
+  Test  #88: ninfer_hub_test
+  Test  #89: ninfer_cli_options_test
+  Test  #90: ninfer_slot_files_test
+  Test  #91: ninfer_openai_schema_test
+  Test  #92: ninfer_openai_responses_test
+  Test  #93: ninfer_openai_responses_store_test
+  Test  #94: ninfer_anthropic_schema_test
+  Test  #95: ninfer_mcp_proxy_test
+  Test  #96: ninfer_serve_options_test
+  Test  #97: ninfer_model_registry_test
+  Test  #98: ninfer_text_completion_test
+  Test  #99: ninfer_rerank_test
+  Test #100: ninfer_systemone_transport_test
+  Test #101: ninfer_systemone_test
+  Test #102: ninfer_decision_budget_test
+  Test #103: ninfer_decide_http_test
+  Test #104: ninfer_branch_memo_test
+  Test #105: ninfer_serve_metrics_test
+  Test #106: ninfer_prefix_trace_test
+  Test #107: ninfer_request_log_test
+  Test #108: ninfer_rope_scaling_test
+  Test #109: ninfer_load_report_test
+  Test #110: ninfer_console_stats_test
+  Test #111: ninfer_answer_now_test
+  Test #112: ninfer_stop_control_test
+  Test #113: ninfer_dexter_protocol_test
+  Test #114: ninfer_http_error_handler_test
+  Test #115: ninfer_http_routes_test
+  Test #116: ninfer_http_transport_test
+  Test #117: ninfer_media_acquire_test
+  Test #118: ninfer_bench_support_test
+  Test #119: ninfer_context_cost_measure_test
+  Test #120: ninfer_ngram_proposer_test
+  Test #121: ninfer_ngram_archive_test
+  Test #122: ninfer_ngram_graph_planning_test
+  Test #123: ninfer_ngram_graph_planning_real
+  Test #124: ninfer_ngram_lifecycle_real
+  Test #125: ninfer_ngram_archive_real
+  Test #126: ninfer_ngram_thinking_real
+  Test #127: ninfer_ngram_stop_chat_real
+  Test #128: ninfer_ngram_concurrent_real
+  Test #129: ninfer_shared_slot_release_test
+  Test #130: ninfer_qwen_native_expert_layout_test
+  Test #131: ninfer_qwen_native_streaming_real_test
+  Test #132: ninfer_qwen3_5_loading_real_test
+  Test #133: ninfer_qwen3_5_loading_test
+  Test #134: ninfer_qwen3_5_frontend_test
+  Test #135: ninfer_sampled_tokens_test
+  Test #136: ninfer_gemma4_output_test
+  Test #137: ninfer_bad_words_tokenizer_test
+  Test #138: ninfer_flint_frontend_test
+  Test #139: ninfer_deepseek_frontend_test
+  Test #140: ninfer_inkling_frontend_test
+  Test #141: ninfer_qwen3_5_chat_template_prefix_stability_test
+  Test #142: ninfer_qwen3_5_chat_template_media_positions_test
+  Test #143: ninfer_qwen3_5_graft_loader_test
+  Test #144: ninfer_qwen3_5_steering_loader_test
+  Test #145: ninfer_qwen3_5_reasoning_loop_test
+  Test #146: ninfer_qwen3_5_runtime_mechanisms_test
+  Test #147: ninfer_qwen3_5_state_image_test
+  Test #148: ninfer_qwen3_5_state_image_layout_test
+  Test #149: ninfer_qwen3_5_context_store_test
+  Test #150: ninfer_qwen3_5_dflash_prefill_real_test
+  Test #151: ninfer_qwen3_5_prefix_real_test
+  Test #152: ninfer_qwen3_5_hybrid_prefix_real_test
+  Test #153: ninfer_qwen3_5_score_real_test
+  Test #154: ninfer_qwen3_5_vision_cpu_test
+  Test #155: ninfer_qwen3_5_vision_cpu_real_test
+  Test #156: ninfer_qwen3_5_vision_overlay_real_test
+  Test #157: ninfer_qwen3_5_vision_workspace_test
+  Test #158: ninfer_qwen3_5_dflash2_real_test
+  Test #159: ninfer_qwen3_5_moe_real_test
+  Test #160: ninfer_qwen3_5_stages_real_test
+  Test #161: ninfer_qwen3_5_loop_real_test
+  Test #162: ninfer_qwen3_5_suspend_real_test
+  Test #163: ninfer_qwen3_5_dflash_real_test
+  Test #164: ninfer_tool_call_parser_test
+  Test #165: ninfer_qwen3_5_visual_scatter_test
+  Test #166: ninfer_qwen3_5_mtp_graph_profiles_test
+  Test #167: ninfer_qwen3_5_text_qk_norm_rope_test
+  Test #168: ninfer_qwen3_5_mlp_a8_decode_test
+  Test #169: ninfer_qwen3_5_lookup_draft_test
+  Test #170: ninfer_qwen3_5_mtp_adaptive_test
+  Test #171: ninfer_qwen3_5_structured_round_test
+  Test #172: ninfer_qwen4_exp_verification_test
+  Test #173: ninfer_qwen4_exp_ngram_hash_test
+  Test #174: ninfer_qwen4_exp_ngram_table_test
+  Test #175: ninfer_qwen4_exp_ngram_component_test
+  Test #176: ninfer_qwen4_exp_ngram_writer_interop_test
+  Test #177: ninfer_qwen4_exp_config_test
+  Test #178: ninfer_qwen4_exp_slice_real
+  Test #179: ninfer_qwen4_exp_generate_real
+  Test #180: ninfer_qwen4_exp_engine_real
+  Test #181: ninfer_qwen4_exp_long_context_real
+  Test #182: ninfer_qwen4_exp_expert_budget_test
+  Test #183: ninfer_qwen4_exp_expert_cache_test
+  Test #184: ninfer_expert_profile_test
+  Test #185: ninfer_score_rows_test
+  Test #186: ninfer_expert_placement_test
+  Test #187: ninfer_expert_route_bias_test
+  Test #188: ninfer_divided_head_test
+  Test #189: ninfer_qwen4_exp_ngram_draft_prefetch_test
+  Test #190: ninfer_qwen4_exp_hybrid_experts_test
+  Test #191: ninfer_qwen4_exp_expert_misses_test
+  Test #192: ninfer_qwen4_exp_expert_stream_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_qwen4_exp_streamed_kv_policy_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_qwen4_exp_streamed_kv_policy_test.exe.exe
+  Test #193: ninfer_qwen4_exp_streamed_kv_policy_test
+  Test #194: ninfer_qwen4_exp_kv_pages_test
+  Test #195: ninfer_gemma4_kernels_test
+  Test #196: ninfer_gemma4_assistant_real_test
+  Test #197: ninfer_gemma4_residency_real_test
+  Test #198: ninfer_gemma4_vision_kernels_test
+  Test #199: ninfer_gemma4_vision_real_test
+  Test #200: ninfer_gemma4_vision_cpu_kernels_test
+  Test #201: ninfer_gemma4_kv_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_wide_decode_real_test.exe.exe
+  Test #202: ninfer_gemma4_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_shared_prompt_real_test.exe.exe
+  Test #203: ninfer_gemma4_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_prompt_span_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_gemma4_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_gemma4_prompt_span_real_test.exe.exe
+  Test #204: ninfer_gemma4_prompt_span_real_test
+  Test #205: ninfer_flint_kernels_test
+  Test #206: ninfer_flint_branches_real_test
+  Test #207: ninfer_flint_kv_planes_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_wide_decode_real_test.exe.exe
+  Test #208: ninfer_flint_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_shared_prompt_real_test.exe.exe
+  Test #209: ninfer_flint_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_prompt_span_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_flint_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_flint_prompt_span_real_test.exe.exe
+  Test #210: ninfer_flint_prompt_span_real_test
+  Test #211: ninfer_direction_test
+  Test #212: ninfer_mistral5_kernels_test
+  Test #213: ninfer_mistral5_lora_loader_test
+  Test #214: ninfer_mistral5_frontend_test
+  Test #215: ninfer_mistral5_tekken_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_wide_decode_real_test.exe.exe
+  Test #216: ninfer_mistral5_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_shared_prompt_real_test.exe.exe
+  Test #217: ninfer_mistral5_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_branches_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_branches_real_test.exe.exe
+  Test #218: ninfer_mistral5_branches_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_engine_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_engine_real_test.exe.exe
+  Test #219: ninfer_mistral5_engine_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_prompt_span_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_mistral5_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_mistral5_prompt_span_real_test.exe.exe
+  Test #220: ninfer_mistral5_prompt_span_real_test
+  Test #221: ninfer_inkling2_kernels_test
+  Test #222: ninfer_inkling2_kv_planes_test
+  Test #223: ninfer_inkling2_vision_kernels_test
+  Test #224: ninfer_inkling2_vision_real_test
+  Test #225: ninfer_inkling2_dspark_kernels_test
+  Test #226: ninfer_inkling2_loop_kv_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_loop_cd_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_loop_cd_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_loop_cd_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_loop_cd_real_test.exe.exe
+  Test #227: ninfer_inkling2_loop_cd_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_wide_decode_real_test.exe.exe
+  Test #228: ninfer_inkling2_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_shared_prompt_real_test.exe.exe
+  Test #229: ninfer_inkling2_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_prompt_span_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_prompt_span_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_prompt_span_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_prompt_span_real_test.exe.exe
+  Test #230: ninfer_inkling2_prompt_span_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_paging_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_inkling2_paging_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_paging_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_inkling2_paging_test.exe.exe
+  Test #231: ninfer_inkling2_paging_test
+  Test #232: ninfer_deepseek_v41_config_test
+  Test #233: ninfer_deepseek_v41_kernels_test
+  Test #234: ninfer_deepseek_v41_vision_kernels_test
+  Test #235: ninfer_deepseek_v41_vision_real_test
+  Test #236: ninfer_deepseek_v41_engram_table_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_wide_decode_real_test.exe.exe
+  Test #237: ninfer_deepseek_v41_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_shared_prompt_real_test.exe.exe
+  Test #238: ninfer_deepseek_v41_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_loop_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_deepseek_v41_loop_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_loop_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_deepseek_v41_loop_real_test.exe.exe
+  Test #239: ninfer_deepseek_v41_loop_real_test
+  Test #240: ninfer_hy4_flash_kernels_test
+  Test #241: ninfer_hy4_flash_frontend_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_prompt_staging_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_hy4_flash_prompt_staging_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_hy4_flash_prompt_staging_real_test.exe.exe
+  Test #242: ninfer_hy4_flash_prompt_staging_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_cached_experts_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_hy4_flash_cached_experts_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_hy4_flash_cached_experts_real_test.exe.exe
+  Test #243: ninfer_hy4_flash_cached_experts_real_test
+  Test #244: ninfer_dexter_host_test
+  Test #245: ninfer_dexter_kernels_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_dexter_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_dexter_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_dexter_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_dexter_real_test.exe.exe
+  Test #246: ninfer_dexter_real_test
+  Test #247: ninfer_dspine_runtime_test
+  Test #248: ninfer_proposal_tree_test
+  Test #249: ninfer_dflash_drafter_test
+  Test #250: ninfer_dflash_runtime_test
+  Test #251: ninfer_muse_frontend_test
+  Test #252: ninfer_muse_kernels_test
+  Test #253: ninfer_muse_vision_kernels_test
+  Test #254: ninfer_muse_vision_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_wide_decode_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_wide_decode_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_wide_decode_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_wide_decode_real_test.exe.exe
+  Test #255: ninfer_muse_wide_decode_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_shared_prompt_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_shared_prompt_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_shared_prompt_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_shared_prompt_real_test.exe.exe
+  Test #256: ninfer_muse_shared_prompt_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_branches_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_branches_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_branches_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_branches_real_test.exe.exe
+  Test #257: ninfer_muse_branches_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_engine_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_engine_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_engine_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_engine_real_test.exe.exe
+  Test #258: ninfer_muse_engine_real_test
+Could not find executable N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_lora_real_test.exe
+Looked in the following places:
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Release/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Debug/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/MinSizeRel/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/RelWithDebInfo/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Deployment/ninfer_muse_lora_real_test.exe.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_lora_real_test.exe
+N:/work/WD/ninfer-all/build-win-120a/tests/Development/ninfer_muse_lora_real_test.exe.exe
+  Test #259: ninfer_muse_lora_real_test
+  Test #260: ninfer_add_bias_test
+  Test #261: ninfer_gelu_test
+  Test #262: ninfer_hadamard_transform_test
+  Test #263: ninfer_silu_mul_test
+  Test #264: ninfer_residual_add_test
+  Test #265: ninfer_steer_residual_test
+  Test #266: ninfer_loop_test
+  Test #267: ninfer_sigmoid_mul_test
+  Test #268: ninfer_hyper_connection_test
+  Test #269: ninfer_ple_inject_test
+  Test #270: ninfer_ngram_rows_test
+  Test #271: ninfer_qsa_indexer_test
+  Test #272: ninfer_sparse_attention_test
+  Test #273: ninfer_kv_stream_test
+  Test #274: ninfer_moe_route_test
+  Test #275: ninfer_moe_experts_test
+  Test #276: ninfer_moe_experts_gguf_test
+  Test #277: ninfer_moe_latent_gguf_test
+  Test #278: ninfer_moe_experts_native_test
+  Test #279: ninfer_moe_expert_prefetch_test
+  Test #280: ninfer_rmsnorm_test
+  Test #281: ninfer_rmsnorm_pack_tail_test
+  Test #282: ninfer_rmsnorm_quantize_test
+  Test #283: ninfer_gated_rmsnorm_test
+  Test #284: ninfer_l2norm_test
+  Test #285: ninfer_gated_delta_net_test
+  Test #286: ninfer_gated_delta_net_two_stage_test
+  Test #287: ninfer_causal_conv1d_silu_test
+  Test #288: ninfer_layer_norm_test
+  Test #289: ninfer_embedding_test
+  Test #290: ninfer_argmax_test
+  Test #291: ninfer_gdn_gating_test
+  Test #292: ninfer_gdn_gating_proj_test
+  Test #293: ninfer_rope_test
+  Test #294: ninfer_vision_pos_embed_test
+  Test #295: ninfer_sampling_test
+  Test #296: ninfer_scalar_test
+  Test #297: ninfer_cast_test
+  Test #298: ninfer_prepare_ragged_prefix_test
+  Test #299: ninfer_scatter_test
+  Test #300: ninfer_scatter_bf16_batch_test
+  Test #301: ninfer_target_logprobs_test
+  Test #302: ninfer_readout_logprobs_test
+  Test #303: ninfer_paged_kv_window_test
+  Test #304: ninfer_logprob_topk_test
+  Test #305: ninfer_position_test
+  Test #306: ninfer_q8_1_value_test
+  Test #307: ninfer_gguf_moe_geglu_test
+  Test #308: ninfer_gguf_flash_attention_test
+  Test #309: ninfer_linear_topk_test
+  Test #310: ninfer_candidate_selector_test
+  Test #311: ninfer_dflash2_ops_test
+  Test #312: ninfer_softmax_attention_test
+  Test #313: ninfer_softmax_attention_nvfp4_test
+  Test #314: ninfer_softmax_attention_k8v4_test
+  Test #315: ninfer_softmax_attention_quantized_depth_test
+  Test #316: ninfer_softmax_attention_rk4v4_e8_test
+  Test #317: ninfer_softmax_attention_rk2v4_e8_test
+  Test #318: ninfer_softmax_attention_tensor_share_test
+  Test #319: ninfer_softmax_attention_position_split_test
+  Test #320: ninfer_softmax_attention_invariant_test
+  Test #321: ninfer_softmax_attention_history_rescale_test
+  Test #322: ninfer_softmax_attention_dflash2_test
+  Test #323: ninfer_softmax_attention_int8_prompt_test
+  Test #324: ninfer_softmax_attention_prompt_split_test
+  Test #325: ninfer_softmax_attention_small_t_tiers_test
+  Test #326: ninfer_softmax_attention_small_t_tiers_pv_f16_test
+  Test #327: ninfer_softmax_attention_fp8_prompt_test
+  Test #328: ninfer_softmax_attention_pack_gqa_test
+  Test #329: ninfer_sliding_window_attention_test
+  Test #330: ninfer_kv_cache_append_test
+  Test #331: ninfer_kv_bf16p_test
+  Test #332: ninfer_kv_sealed_test
+  Test #333: ninfer_kv_plane_types_test
+  Test #334: ninfer_rmsnorm_rope_test
+  Test #335: ninfer_context_kv_materialize_test
+  Test #336: ninfer_kv_cache_append_nvfp4_test
+  Test #337: ninfer_kv_cache_append_k8v4_test
+  Test #338: ninfer_prepare_masked_block_test
+  Test #339: ninfer_dmtp_test
+  Test #340: ninfer_dspine_test
+  Test #341: ninfer_sparse_moe_test
+  Test #342: ninfer_sparse_moe_variable_test
+  Test #343: ninfer_sparse_moe_streaming_test
+  Test #344: ninfer_sparse_moe_shares_test
+  Test #345: ninfer_sparse_moe_candidates_test
+  Test #346: ninfer_sparse_moe_route_network_test
+  Test #347: ninfer_e8_root_decode_test
+  Test #348: ninfer_fixed_point_test
+  Test #349: ninfer_mma_fragments_test
+  Test #350: ninfer_mtp_pack_test
+  Test #351: ninfer_mtp_round_test
+  Test #352: ninfer_speculative_round_test
+  Test #353: ninfer_attn_input_proj_test
+  Test #354: ninfer_attn_input_proj_fused_rmsnorm_test
+  Test #355: ninfer_attn_input_proj_fused_rmsnorm_fp8_test
+  Test #356: ninfer_gdn_input_proj_test
+  Test #357: ninfer_nvfp4_int8_real_test
+  Test #358: ninfer_gdn_input_proj_parts_test
+  Test #359: ninfer_gdn_input_small_t_test
+  Test #360: ninfer_attn_input_small_t_test
+  Test #361: ninfer_dynamic_grouped_conv_prepare_test
+  Test #362: ninfer_linear_dynamic_grouped_conv_add_test
+  Test #363: ninfer_gdn_input_proj_conv_snapshot_test
+  Test #364: ninfer_gdn_input_proj_conv_record_test
+  Test #365: ninfer_gdn_projected_conv_test
+  Test #366: ninfer_gated_delta_net_replay_record_test
+  Test #367: ninfer_gdn_replay_fold_test
+  Test #368: ninfer_gdn_state_fp16_test
+  Test #369: ninfer_vocabulary_transcode_test
+  Test #370: ninfer_route_coverage_test
+  Test #371: ninfer_linear_q4_a16_test
+  Test #372: ninfer_linear_q5_a16_test
+  Test #373: ninfer_linear_q6_a16_test
+  Test #374: ninfer_linear_q8_a16_test
+  Test #375: ninfer_linear_rowsplit_runtime_shape_test
+  Test #376: ninfer_linear_t2_a16_test
+  Test #377: ninfer_linear_t2_a8_test
+  Test #378: ninfer_linear_capture_first_use_test
+  Test #379: ninfer_linear_nvfp4_a16_test
+  Test #380: ninfer_linear_nvfp4_a4_test
+  Test #381: ninfer_linear_nvfp4_int8_test
+  Test #382: ninfer_linear_nvfp4_int8_fused_norm_test
+  Test #383: ninfer_nvfp4_tma_staging_race_test
+  Test #384: ninfer_tma_shared_card_test
+  Test #385: ninfer_linear_fp8_a16_test
+  Test #386: ninfer_linear_fp8_a8_test
+  Test #387: ninfer_linear_bf16_a16_test
+  Test #388: ninfer_linear_gguf_test
+  Test #389: ninfer_linear_gguf_moe_iq1m_test
+  Test #390: ninfer_linear_gguf_vector_rows_test
+  Test #391: ninfer_linear_gguf_grouped_q5_test
+  Test #392: ninfer_linear_gguf_mmq_store_test
+  Test #393: ninfer_linear_gguf_moe_glu_activation_test
+  Test #394: ninfer_linear_gguf_moe_nvfp4_a4_test
+  Test #395: ninfer_linear_gguf_mmq_limits_test
+  Test #396: ninfer_linear_gguf_cooperative_test
+  Test #397: ninfer_linear_stq_test
+  Test #398: ninfer_linear_add_q4_a16_test
+  Test #399: ninfer_linear_add_q5_a16_test
+  Test #400: ninfer_linear_add_q5_small_t_test
+  Test #401: ninfer_linear_add_bf16_a16_test
+  Test #402: ninfer_linear_add_q8_a16_test
+  Test #403: ninfer_linear_add_nvfp4_test
+  Test #404: ninfer_linear_add_fp8_test
+  Test #405: ninfer_linear_add_fp8_fused_gated_rmsnorm_test
+  Test #406: ninfer_linear_add_fp8_wide_test
+  Test #407: ninfer_linear_pair_q8_a16_test
+  Test #408: ninfer_linear_swiglu_q4_a16_test
+  Test #409: ninfer_linear_swiglu_q8_a16_test
+  Test #410: ninfer_linear_swiglu_pair_rowsplit_test
+  Test #411: ninfer_linear_swiglu_nvfp4_test
+  Test #412: ninfer_linear_swiglu_fp8_test
+  Test #413: ninfer_linear_swiglu_fp8_fused_rmsnorm_test
+  Test #414: ninfer_linear_swiglu_q4_a8int_test
+  Test #415: ninfer_linear_swiglu_t2_a8int_test
+  Test #416: ninfer_linear_swiglu_q4a8_int_test
+  Test #417: ninfer_w4_cublas_prefill_test
+  Test #418: ninfer_softmax_attention_wide_test
+  Test #419: ninfer_softmax_attention_parallel_tiles_test
+  Test #420: ninfer_sparse_moe_wide_test
+  Test #421: ninfer_sparse_moe_candidates_op_test
+  Test #422: ninfer_speculative_ngram_only_test
+  Test #423: ninfer_speculative_onehot_distribution_test
+  Test #424: ninfer_speculative_mtp_onehot_test
+  Test #425: ninfer_speculative_mtp_distribution_test
+  Test #426: ninfer_speculative_ngram_negative_penalties_test
+  Test #427: ninfer_speculative_wide_accept_test
+  Test #428: ninfer_speculative_wide_distribution_test
+  Test #429: ninfer_speculative_fp32_logits_default_test
+  Test #430: ninfer_speculative_fp32_logits_ngram_only_test
+  Test #431: ninfer_speculative_fp32_logits_mtp_onehot_test
+  Test #432: ninfer_gdn_state_fp16_two_stage_test
+  Test #433: ninfer_gdn_replay_fold_wide_test
+  Test #434: ninfer_attn_input_proj_legacy_routes_test
+  Test #435: ninfer_attn_input_small_t_legacy_routes_test
+  Test #436: ninfer_gdn_input_proj_legacy_routes_test
+  Test #437: ninfer_gdn_input_small_t_legacy_routes_test
+  Test #438: ninfer_gdn_input_proj_conv_snapshot_legacy_routes_test
+  Test #439: ninfer_gdn_input_proj_conv_record_legacy_routes_test
+  Test #440: ninfer_linear_add_q4_a16_legacy_routes_test
+  Test #441: ninfer_linear_add_q5_a16_legacy_routes_test
+  Test #442: ninfer_linear_add_q5_small_t_legacy_routes_test
+  Test #443: ninfer_linear_add_q8_a16_legacy_routes_test
+  Test #444: ninfer_linear_pair_q8_a16_legacy_routes_test
+  Test #445: ninfer_linear_swiglu_q4_a16_legacy_routes_test
+  Test #446: ninfer_linear_swiglu_q8_a16_legacy_routes_test
+  Test #447: ninfer_linear_topk_legacy_routes_test
+  Test #448: ninfer_context_kv_materialize_legacy_routes_test
+  Test #449: ninfer_linear_dynamic_grouped_conv_add_legacy_routes_test
+  Test #450: ninfer_attn_input_proj_unified_routes_test
+  Test #451: ninfer_attn_input_small_t_unified_routes_test
+  Test #452: ninfer_gdn_input_proj_unified_routes_test
+  Test #453: ninfer_gdn_input_small_t_unified_routes_test
+  Test #454: ninfer_gdn_input_proj_conv_snapshot_unified_routes_test
+  Test #455: ninfer_gdn_input_proj_conv_record_unified_routes_test
+  Test #456: ninfer_linear_add_q4_a16_unified_routes_test
+  Test #457: ninfer_linear_add_q5_a16_unified_routes_test
+  Test #458: ninfer_linear_add_q5_small_t_unified_routes_test
+  Test #459: ninfer_linear_add_q8_a16_unified_routes_test
+  Test #460: ninfer_linear_pair_q8_a16_unified_routes_test
+  Test #461: ninfer_linear_swiglu_q4_a16_unified_routes_test
+  Test #462: ninfer_linear_swiglu_q8_a16_unified_routes_test
+  Test #463: ninfer_linear_topk_unified_routes_test
+  Test #464: ninfer_context_kv_materialize_unified_routes_test
+  Test #465: ninfer_linear_dynamic_grouped_conv_add_unified_routes_test
+  Test #466: ninfer_linear_fp8_a16_legacy_routes_test
+  Test #467: ninfer_linear_fp8_a8_legacy_routes_test
+  Test #468: ninfer_linear_add_fp8_legacy_routes_test
+  Test #469: ninfer_linear_swiglu_fp8_legacy_routes_test
+  Test #470: ninfer_linear_fp8_a16_unified_routes_test
+  Test #471: ninfer_linear_fp8_a8_unified_routes_test
+  Test #472: ninfer_linear_add_fp8_unified_routes_test
+  Test #473: ninfer_linear_swiglu_fp8_unified_routes_test
+  Test #474: ninfer_linear_nvfp4_a16_legacy_routes_test
+  Test #475: ninfer_linear_nvfp4_a4_legacy_routes_test
+  Test #476: ninfer_linear_add_nvfp4_legacy_routes_test
+  Test #477: ninfer_linear_swiglu_nvfp4_legacy_routes_test
+  Test #478: ninfer_linear_nvfp4_a16_unified_routes_test
+  Test #479: ninfer_linear_nvfp4_a4_unified_routes_test
+  Test #480: ninfer_linear_add_nvfp4_unified_routes_test
+  Test #481: ninfer_linear_swiglu_nvfp4_unified_routes_test
+  Test #482: ninfer_linear_bf16_a16_legacy_routes_test
+  Test #483: ninfer_linear_add_bf16_a16_legacy_routes_test
+  Test #484: ninfer_linear_bf16_a16_unified_routes_test
+  Test #485: ninfer_linear_add_bf16_a16_unified_routes_test
+  Test #486: ninfer_moe_expert_cpu_test
+  Test #487: ninfer_gguf_expert_cpu_test
+  Test #488: ninfer_stream_cpu_test
+
+Total Tests: 488
